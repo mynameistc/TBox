@@ -14,7 +14,7 @@
 #include "games.h"
 #include "ui.h"
 
-#define VERSION "0.1"
+#define VERSION "0.2"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -34,7 +34,9 @@ static float pos;             /* animated selection position */
 enum { VIEW_CAROUSEL, VIEW_GRID, VIEW_LIST, VIEW_COUNT };
 static int view = VIEW_CAROUSEL;
 static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
-static char extra_paths[1024];
+#define MAX_PATHS 32
+static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
+static int n_paths;
 static char last_xbe[300];
 static unsigned anim;
 
@@ -65,21 +67,44 @@ static void load_state(void) {
 	f = fopen(CONFIG_FILE, "r");
 	if (f) {
 		char line[400];
-		int used = 0;
 		while (fgets(line, sizeof(line), f)) {
 			line[strcspn(line, "\r\n")] = 0;
-			if (!strncmp(line, "path=", 5) && line[5]) {
-				int l = strlen(line + 5);
-				if (used + l + 2 < (int)sizeof(extra_paths)) {
-					memcpy(extra_paths + used, line + 5, l);
-					used += l;
-					extra_paths[used++] = '\n';
-					extra_paths[used] = 0;
-				}
-			}
+			if (!strncmp(line, "path=", 5) && line[5] && n_paths < MAX_PATHS)
+				snprintf(paths[n_paths++], sizeof(paths[0]), "%s", line + 5);
 		}
 		fclose(f);
 	}
+}
+
+/* rewrites tbox.cfg's path= lines, keeping everything else in it */
+static void save_paths(void) {
+	char *keep = NULL;
+	size_t kn = 0;
+	FILE *f = fopen(CONFIG_FILE, "r");
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		long sz = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		keep = malloc(sz + 1);
+		char line[400];
+		if (keep)
+			while (fgets(line, sizeof(line), f)) {
+				if (!strncmp(line, "path=", 5)) continue;
+				size_t l = strlen(line);
+				if (kn + l <= (size_t)sz) { memcpy(keep + kn, line, l); kn += l; }
+			}
+		fclose(f);
+	}
+	f = fopen(CONFIG_FILE, "w");
+	if (f) {
+		if (keep && kn) {
+			fwrite(keep, 1, kn, f);
+			if (keep[kn - 1] != '\n') fputc('\n', f);
+		}
+		for (int i = 0; i < n_paths; i++) fprintf(f, "path=%s\n", paths[i]);
+		fclose(f);
+	}
+	free(keep);
 }
 
 /* ---- covers, loaded on a background thread ---- */
@@ -514,12 +539,14 @@ static void act_dashboard(int v) { (void)v; save_state(); XLaunchXBE(NULL); }
 static void act_restart(int v) { (void)v; save_state(); HalReturnToFirmware(HalRebootRoutine); }
 static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
 static void act_rescan(int v);
+static void act_folders(int v);
 static void act_launch_app(int i) { menu_close_all(); mode = MODE_BROWSE; launch(apps[i].xbe); }
 
 static void open_main_menu(void) {
 	Menu *m = menu_push("Menu");
 	menu_enum(m, "View", &view, VIEW_NAMES, VIEW_COUNT, act_view, "How games are shown. Y also switches.");
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
+	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
 	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
 	menu_action(m, "Credits", act_credits, 0, NULL);
 	menu_header(m, "Power");
@@ -537,10 +564,122 @@ static void act_apps(int v) {
 	for (int i = 0; i < n_apps && i < MENU_MAX - 1; i++) menu_action(m, apps[i].title, act_launch_app, i, apps[i].dir);
 }
 
+/* ---- game folders ---- */
+
+#define FOLDERS_TITLE "Game folders"
+
+static bool same_path(const char *a, const char *b) {
+	for (;; a++, b++) {
+		char x = *a, y = *b;
+		if (x >= 'a' && x <= 'z') x -= 32;
+		if (y >= 'a' && y <= 'z') y -= 32;
+		if (x != y) return false;
+		if (!x) return true;
+	}
+}
+static bool folders_changed;
+static void act_browse_drives(int v);
+static void act_folder_pick(int i);
+
+static void act_remove_folder(int i) {
+	for (int k = i; k < n_paths - 1; k++) memcpy(paths[k], paths[k + 1], sizeof(paths[0]));
+	n_paths--;
+	save_paths();
+	folders_changed = true;
+	menu_pop();          /* the folder's own menu */
+	menu_pop();          /* the old list */
+	act_folders(0);
+}
+
+static void act_folder_options(int i) {
+	Menu *m = menu_push(paths[i]);
+	menu_action(m, "Remove this folder", act_remove_folder, i, "TBox stops looking here. Nothing on the drive is deleted.");
+}
+
+static void act_folders(int v) {
+	(void)v;
+	Menu *m = menu_push(FOLDERS_TITLE);
+	menu_header(m, "Always");
+	menu_text(m, "The Games folder on every drive", "E:\\Games, F:\\Games, G:\\Games and any other drive's Games folder.");
+	menu_header(m, "Added");
+	if (!n_paths) menu_text(m, "None yet", NULL);
+	for (int i = 0; i < n_paths; i++) menu_action(m, paths[i], act_folder_options, i, "Select to remove it.");
+	menu_header(m, "");
+	if (n_paths < MAX_PATHS) menu_action(m, "Add a folder...", act_browse_drives, 0, "Pick a drive, then the folder that holds your games.");
+}
+
+/* a folder browser: each level is a menu titled with its path */
+static void browse(const char *path) {
+	Menu *m = menu_push(path);
+	menu_action(m, "Add this folder", act_folder_pick, -1, "TBox will look for games in the folders inside it.");
+	menu_header(m, "Folders");
+	char pat[300];
+	snprintf(pat, sizeof(pat), "%s\\*", path);
+	WIN32_FIND_DATA fd;
+	HANDLE h = FindFirstFile(pat, &fd);
+	int count = 0;
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+			if (m->n >= MENU_MAX) break;
+			menu_action(m, fd.cFileName, act_folder_pick, m->n, NULL);
+			count++;
+		} while (FindNextFile(h, &fd));
+		FindClose(h);
+	}
+	if (!count) menu_text(m, "No folders here", NULL);
+}
+
+static void act_browse_drive(int letter) {
+	char p[4] = { (char)letter, ':', 0, 0 };
+	browse(p);
+}
+
+static void act_browse_drives(int v) {
+	(void)v;
+	char letters[16];
+	int n = drives_list(letters);
+	Menu *m = menu_push("Pick a drive");
+	if (!n) menu_text(m, "No drives found", NULL);
+	for (int i = 0; i < n; i++) {
+		char label[8] = { letters[i], ':', 0 };
+		menu_action(m, label, act_browse_drive, letters[i], NULL);
+	}
+}
+
+static void act_folder_pick(int item) {
+	Menu *m = menu_top();
+	if (!m) return;
+	if (item >= 0) {
+		/* into a sub-folder */
+		char p[300];
+		snprintf(p, sizeof(p), "%s\\%s", m->title, m->items[item].label);
+		browse(p);
+		return;
+	}
+	/* add the folder this menu shows */
+	char chosen[264];
+	snprintf(chosen, sizeof(chosen), "%s", m->title);
+	bool dup = false;
+	for (int i = 0; i < n_paths; i++)
+		if (same_path(paths[i], chosen)) dup = true;
+	if (!dup && n_paths < MAX_PATHS) {
+		snprintf(paths[n_paths++], sizeof(paths[0]), "%s", chosen);
+		save_paths();
+		folders_changed = true;
+	}
+	/* back to the folder list, now showing the new one */
+	while (menu_depth() && strcmp(menu_top()->title, FOLDERS_TITLE)) menu_pop();
+	menu_pop();
+	act_folders(0);
+}
+
 static void scan(void);
 static void act_rescan(int v) { (void)v; menu_close_all(); mode = MODE_BROWSE; scan(); }
 
 static void scan(void) {
+	/* stay on the same game after a rescan */
+	if (n_games && sel < n_games) snprintf(last_xbe, sizeof(last_xbe), "%s", games[sel].xbe);
 	if (covers) {
 		for (int i = 0; i < n_games; i++) cover_free(i);
 		free(covers);
@@ -554,7 +693,9 @@ static void scan(void) {
 	load_done = -1;
 	free(games);
 	games = NULL;
-	n_games = games_scan(&games, extra_paths);
+	char extra[MAX_PATHS * 262] = "";
+	for (int i = 0; i < n_paths; i++) { strcat(extra, paths[i]); strcat(extra, "\n"); }
+	n_games = games_scan(&games, extra);
 	covers = calloc(n_games ? n_games : 1, sizeof(Cover));
 	SDL_UnlockMutex(load_lock);
 	sel = 0;
@@ -594,7 +735,10 @@ int main(void) {
 
 		switch (mode) {
 		case MODE_MENU:
-			if (!menu_input(&in) && mode == MODE_MENU) mode = MODE_BROWSE;
+			if (!menu_input(&in) && mode == MODE_MENU) {
+				mode = MODE_BROWSE;
+				if (folders_changed) { folders_changed = false; scan(); }
+			}
 			break;
 		case MODE_MESSAGE:
 		case MODE_CREDITS:

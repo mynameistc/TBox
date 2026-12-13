@@ -34,6 +34,14 @@ void drives_mount(void) {
 	}
 }
 
+int drives_list(char *letters) {
+	int n = 0;
+	for (int i = 0; i < NDRIVES; i++)
+		if (mounted[i] && DRIVES[i].letter != 'C') letters[n++] = DRIVES[i].letter;
+	letters[n] = 0;
+	return n;
+}
+
 const char *drive_device(char letter) {
 	letter = toupper((unsigned char)letter);
 	for (int i = 0; i < NDRIVES; i++)

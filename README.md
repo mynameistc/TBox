@@ -14,7 +14,7 @@ TBox looks in the `Games` folder on each drive (`E:\Games`, `F:\Games`, `G:\Game
 
 Disc images packed with Repackinator (CCI files with an attach `default.xbe`) show up like any other game.
 
-To look in other folders, add `path=` lines to `tbox.cfg`.
+To look in other folders, open **Menu → Game folders → Add a folder...**, pick a drive and browse to the folder that holds your games. Select an added folder to remove it. These are saved as `path=` lines in `tbox.cfg`, which you can also edit by hand.
 
 ## Cover art
 
@@ -35,7 +35,7 @@ For each game, TBox uses the first of these it finds:
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+The menu has the view, Game folders, Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
 
 ## Building
 

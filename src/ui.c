@@ -127,7 +127,7 @@ void button_box(float x, float y, float w, unsigned btn, const char *label, rgba
 
 /* ---- menus ---- */
 
-#define STACK 6
+#define STACK 12
 static Menu stack[STACK];
 static int depth;
 
@@ -187,6 +187,9 @@ void menu_toggle(Menu *m, const char *label, int *val, void (*changed)(int), con
 }
 
 void menu_close_all(void) { depth = 0; }
+void menu_pop(void) { if (depth) depth--; }
+Menu *menu_top(void) { return depth ? &stack[depth - 1] : NULL; }
+int menu_depth(void) { return depth; }
 
 bool menu_input(const Input *in) {
 	if (!depth) return false;

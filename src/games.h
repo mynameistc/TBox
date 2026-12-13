@@ -11,7 +11,8 @@ typedef struct {
 } Game;
 
 void drives_mount(void);
-const char *drive_device(char letter);       /* "\Device\Harddisk0\Partition1" or NULL */
+const char *drive_device(char letter);
+int drives_list(char *letters);           /* mounted drive letters, C: excluded */       /* "\Device\Harddisk0\Partition1" or NULL */
 bool dos_to_device(const char *dos, char *out, int n);
 
 /* games: <drive>:\Games\... ; apps: <drive>:\Apps\... and \Dashboards\... */

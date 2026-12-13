@@ -30,7 +30,7 @@ void button_glyph(float x, float y, unsigned button, unsigned char alpha);
 void button_box(float x, float y, float w, unsigned button, const char *label, rgba top, rgba bot, unsigned char alpha);
 
 /* settings-style menus */
-#define MENU_MAX 96
+#define MENU_MAX 200
 typedef enum { MI_HEADER, MI_ACTION, MI_ENUM, MI_TOGGLE, MI_TEXT } MenuType;
 typedef struct {
 	MenuType type;
@@ -43,7 +43,7 @@ typedef struct {
 	int arg;
 } MenuItem;
 typedef struct {
-	char title[96];
+	char title[264];
 	MenuItem items[MENU_MAX];
 	int n, sel;
 	float scroll;
@@ -59,3 +59,6 @@ bool menu_input(const Input *in);   /* false once the last menu closes */
 void menu_draw(void);
 void menu_hints(float x, float y);
 void menu_close_all(void);
+void menu_pop(void);
+Menu *menu_top(void);
+int menu_depth(void);
