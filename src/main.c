@@ -14,7 +14,7 @@
 #include "games.h"
 #include "ui.h"
 
-#define VERSION "0.2"
+#define VERSION "0.3"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -38,6 +38,37 @@ static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
 static int n_paths;
 static char last_xbe[300];
+
+/* ---- the power button's light ----
+ * The front panel's controller takes a 4-step sequence: the high 4 bits are
+ * red for each step, the low 4 bits green; red and green together is orange. */
+enum { LED_DEFAULT, LED_SOLID, LED_FLASH, LED_ALTERNATE, LED_CYCLE, LED_PATTERNS };
+static const char *const LED_PATTERN_NAMES[] = { "Xbox default", "Solid", "Flashing", "Alternate two colors", "Cycle all colors" };
+static const char *const LED_COLOR_NAMES[] = { "Green", "Red", "Orange", "Off" };
+static int led_pattern = LED_DEFAULT, led_c1 = 0, led_c2 = 1;
+
+static unsigned led_bits(int color) { return color == 0 ? 0x01 : color == 1 ? 0x10 : color == 2 ? 0x11 : 0; }
+
+static void led_apply(void) {
+	if (led_pattern == LED_DEFAULT) {
+		HalWriteSMBusValue(0x20, 0x07, FALSE, 0);   /* back to automatic */
+		return;
+	}
+	int steps[4];
+	switch (led_pattern) {
+	case LED_SOLID: steps[0] = steps[1] = steps[2] = steps[3] = led_c1; break;
+	case LED_FLASH: steps[0] = steps[1] = led_c1; steps[2] = steps[3] = 3; break;
+	case LED_ALTERNATE: steps[0] = steps[1] = led_c1; steps[2] = steps[3] = led_c2; break;
+	default: steps[0] = 0; steps[1] = 2; steps[2] = 1; steps[3] = 2; break;
+	}
+	unsigned seq = 0;
+	for (int i = 0; i < 4; i++) seq |= led_bits(steps[i]) << i;
+	HalWriteSMBusValue(0x20, 0x08, FALSE, seq);
+	HalWriteSMBusValue(0x20, 0x07, FALSE, 1);
+}
+
+static void save_state(void);
+static void led_changed(int v) { (void)v; led_apply(); save_state(); }
 static unsigned anim;
 
 enum { MODE_BROWSE, MODE_PROMPT, MODE_MENU, MODE_MESSAGE, MODE_CREDITS };
@@ -50,6 +81,7 @@ static void save_state(void) {
 	if (!f) return;
 	if (n_games && sel < n_games) fprintf(f, "last=%s\n", games[sel].xbe);
 	fprintf(f, "view=%d\n", view);
+	fprintf(f, "led=%d,%d,%d\n", led_pattern, led_c1, led_c2);
 	fclose(f);
 }
 
@@ -61,6 +93,12 @@ static void load_state(void) {
 			line[strcspn(line, "\r\n")] = 0;
 			if (!strncmp(line, "last=", 5)) snprintf(last_xbe, sizeof(last_xbe), "%s", line + 5);
 			else if (!strncmp(line, "view=", 5)) { view = atoi(line + 5); if (view < 0 || view >= VIEW_COUNT) view = 0; }
+			else if (!strncmp(line, "led=", 4)) {
+				sscanf(line + 4, "%d,%d,%d", &led_pattern, &led_c1, &led_c2);
+				if (led_pattern < 0 || led_pattern >= LED_PATTERNS) led_pattern = 0;
+				if (led_c1 < 0 || led_c1 > 3) led_c1 = 0;
+				if (led_c2 < 0 || led_c2 > 3) led_c2 = 0;
+			}
 		}
 		fclose(f);
 	}
@@ -535,6 +573,16 @@ static char first_letter(int i) {
 static void act_view(int v) { (void)v; save_state(); }
 static void act_apps(int v);
 static void act_credits(int v) { (void)v; menu_close_all(); mode = MODE_CREDITS; }
+
+static void act_light(int v) {
+	(void)v;
+	Menu *m = menu_push("Power light");
+	menu_enum(m, "Pattern", &led_pattern, LED_PATTERN_NAMES, LED_PATTERNS, led_changed,
+	          "The light around the power button. Changes show right away.");
+	menu_enum(m, "Color", &led_c1, LED_COLOR_NAMES, 4, led_changed, "Used by Solid, Flashing and Alternate.");
+	menu_enum(m, "Second color", &led_c2, LED_COLOR_NAMES, 4, led_changed, "Used by Alternate.");
+	menu_text(m, "Kept until the Xbox turns off", "TBox sets it again each time it starts. The eject button has no light of its own.");
+}
 static void act_dashboard(int v) { (void)v; save_state(); XLaunchXBE(NULL); }
 static void act_restart(int v) { (void)v; save_state(); HalReturnToFirmware(HalRebootRoutine); }
 static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
@@ -548,6 +596,7 @@ static void open_main_menu(void) {
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
 	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
 	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
+	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
 	menu_action(m, "Credits", act_credits, 0, NULL);
 	menu_header(m, "Power");
 	menu_action(m, "Exit to dashboard", act_dashboard, 0, "Starts the dashboard your Xbox boots.");
@@ -715,6 +764,7 @@ int main(void) {
 	pad_init();
 	drives_mount();
 	load_state();
+	if (led_pattern != LED_DEFAULT) led_apply();
 
 	load_lock = SDL_CreateMutex();
 	load_cond = SDL_CreateCond();

@@ -35,7 +35,7 @@ For each game, TBox uses the first of these it finds:
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Game folders, Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+The menu has the view, Game folders, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
 
 ## Building
 
