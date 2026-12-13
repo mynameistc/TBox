@@ -1,0 +1,55 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm cmake bison flex
+
+      - name: Get nxdk
+        run: git clone --recursive --depth 1 --shallow-submodules https://github.com/XboxDev/nxdk.git ../nxdk
+
+      - name: Build
+        run: |
+          export NXDK_DIR="$GITHUB_WORKSPACE/../nxdk" PATH="$PATH:$GITHUB_WORKSPACE/../nxdk/bin"
+          make -j$(nproc)
+
+      - name: Package
+        run: |
+          mkdir -p out/TBox/covers
+          cp bin/default.xbe out/TBox/
+          cp tbox.cfg README.md out/TBox/
+          cp -r licenses out/TBox/
+          cd out && zip -r ../TBox.zip TBox
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TBox
+          path: TBox.zip
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TBox
+
+      - name: Replace the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create latest TBox.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Latest build (${GITHUB_SHA::7})" \
+            --notes "Built from ${GITHUB_SHA}. Unzip and copy the TBox folder to your Xbox (for example E:\\Apps\\TBox)."

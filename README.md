@@ -1,2 +1,55 @@
 # TBox
-Xbox Dashboard
+
+A cover-art game launcher for the original Xbox, in the style of TCube and TStation.
+
+## Install
+
+1. Download `TBox.zip` from the latest release and unzip it.
+2. FTP the `TBox` folder to your Xbox, for example to `E:\Apps\TBox`.
+3. Start `default.xbe` in that folder from your dashboard.
+
+## Games
+
+TBox looks in the `Games` folder on each drive (`E:\Games`, `F:\Games`, `G:\Games` and so on). Each game is a folder with a `default.xbe` inside. Games sorted into sub-folders one level down work too, for example `F:\Games\Racing\Some Game\default.xbe`.
+
+Disc images packed with Repackinator (CCI files with an attach `default.xbe`) show up like any other game.
+
+To look in other folders, add `path=` lines to `tbox.cfg`.
+
+## Cover art
+
+For each game, TBox uses the first of these it finds:
+
+1. Art in the game's folder: `_resources\artwork\poster.jpg` (XBMC4Gamers), `cover`, `poster`, `folder` or `boxart` (`.jpg` or `.png`), or `default.tbn`.
+2. TBox's own `covers` folder, named by title ID (`4D530004.jpg`) or by the game's name.
+3. The title image built into the game's `default.xbe`, shown on an Xbox-style case.
+
+## Controls
+
+| Button | Games | Start screen |
+| --- | --- | --- |
+| A | Select | Start the game |
+| B | | Back |
+| Y | Switch view (carousel, grid, list) | |
+| X | Random game | |
+| L / R triggers | Previous / next letter | |
+| Start | Menu | |
+
+The menu has the view, Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+
+## Building
+
+TBox builds with [nxdk](https://github.com/XboxDev/nxdk):
+
+```
+git clone --recursive https://github.com/XboxDev/nxdk.git ../nxdk
+export NXDK_DIR=$PWD/../nxdk PATH=$PATH:$PWD/../nxdk/bin
+make
+```
+
+## Credits
+
+- nxdk by the XboxDev contributors.
+- SDL2, SDL2_image and SDL2_ttf by Sam Lantinga and contributors (zlib licence).
+- FreeType, libpng, libjpeg-turbo and zlib.
+- Liberation Sans font (SIL Open Font License 1.1), see `licenses`.

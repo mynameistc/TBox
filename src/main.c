@@ -1,0 +1,656 @@
+/* TBox - a cover-art game launcher for the original Xbox */
+#include <SDL.h>
+#include <SDL_image.h>
+#include <SDL_ttf.h>
+#include <hal/xbox.h>
+#include <hal/video.h>
+#include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "gfx.h"
+#include "games.h"
+#include "ui.h"
+
+#define VERSION "0.1"
+
+#define STATE_FILE "D:\\tbox.txt"
+#define CONFIG_FILE "D:\\tbox.cfg"
+#define COVERS_DIR "D:\\covers"
+
+extern unsigned char font_ttf[];
+extern unsigned int font_ttf_len;
+
+/* ---- games and state ---- */
+
+static Game *games;
+static int n_games;
+static Game *apps;
+static int n_apps;
+static int sel;
+static float pos;             /* animated selection position */
+enum { VIEW_CAROUSEL, VIEW_GRID, VIEW_LIST, VIEW_COUNT };
+static int view = VIEW_CAROUSEL;
+static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
+static char extra_paths[1024];
+static char last_xbe[300];
+static unsigned anim;
+
+enum { MODE_BROWSE, MODE_PROMPT, MODE_MENU, MODE_MESSAGE, MODE_CREDITS };
+static int mode = MODE_BROWSE;
+static float prompt_t;
+static char message[400];
+
+static void save_state(void) {
+	FILE *f = fopen(STATE_FILE, "w");
+	if (!f) return;
+	if (n_games && sel < n_games) fprintf(f, "last=%s\n", games[sel].xbe);
+	fprintf(f, "view=%d\n", view);
+	fclose(f);
+}
+
+static void load_state(void) {
+	FILE *f = fopen(STATE_FILE, "r");
+	if (f) {
+		char line[400];
+		while (fgets(line, sizeof(line), f)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!strncmp(line, "last=", 5)) snprintf(last_xbe, sizeof(last_xbe), "%s", line + 5);
+			else if (!strncmp(line, "view=", 5)) { view = atoi(line + 5); if (view < 0 || view >= VIEW_COUNT) view = 0; }
+		}
+		fclose(f);
+	}
+	f = fopen(CONFIG_FILE, "r");
+	if (f) {
+		char line[400];
+		int used = 0;
+		while (fgets(line, sizeof(line), f)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!strncmp(line, "path=", 5) && line[5]) {
+				int l = strlen(line + 5);
+				if (used + l + 2 < (int)sizeof(extra_paths)) {
+					memcpy(extra_paths + used, line + 5, l);
+					used += l;
+					extra_paths[used++] = '\n';
+					extra_paths[used] = 0;
+				}
+			}
+		}
+		fclose(f);
+	}
+}
+
+/* ---- covers, loaded on a background thread ---- */
+
+#define COVER_W 190
+#define COVER_H 270
+#define REFL_H 64
+#define KEEP_RANGE 30
+
+typedef struct {
+	SDL_Texture *tex, *refl;
+	bool tried;
+} Cover;
+static Cover *covers;
+
+static SDL_mutex *load_lock;
+static SDL_cond *load_cond;
+static int load_want = -1;        /* index the loader should do next */
+static int load_done = -1;        /* index it finished */
+static SDL_Surface *load_result;  /* scaled art, or NULL if none */
+static bool load_busy;
+
+static int loader(void *unused) {
+	(void)unused;
+	for (;;) {
+		SDL_LockMutex(load_lock);
+		while (load_want < 0 || load_done >= 0) SDL_CondWait(load_cond, load_lock);
+		int i = load_want;
+		load_want = -1;
+		load_busy = true;
+		Game g = games[i];
+		SDL_UnlockMutex(load_lock);
+
+		SDL_Surface *art = game_art(&g, COVERS_DIR), *out = NULL;
+		if (art) {
+			float aspect = (float)art->w / art->h;
+			if (aspect > 0.6f && aspect < 0.85f) out = surf_scale(art, COVER_W, COVER_H);
+			else {
+				/* square title images go inside a case, see make_cover */
+				int s = COVER_W - 24;
+				int w = aspect >= 1 ? s : (int)(s * aspect), h = aspect >= 1 ? (int)(s / aspect) : s;
+				out = surf_scale(art, w, h);
+				if (out) out->userdata = (void *)1;   /* marks "needs a case" */
+			}
+			SDL_FreeSurface(art);
+		}
+
+		SDL_LockMutex(load_lock);
+		load_result = out;
+		load_done = i;
+		load_busy = false;
+		SDL_UnlockMutex(load_lock);
+	}
+	return 0;
+}
+
+static SDL_Surface *text_surface(const char *s, int size, SDL_Color c) {
+	static TTF_Font *fonts[40];
+	if (size >= 40) size = 39;
+	if (!fonts[size]) fonts[size] = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, font_ttf_len), 1, size);
+	return fonts[size] ? TTF_RenderUTF8_Blended(fonts[size], s, c) : NULL;
+}
+
+/* an Xbox-style case: green band on top, art or the game's name below */
+static SDL_Surface *make_case(const Game *g, SDL_Surface *art) {
+	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, COVER_W, COVER_H, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!s) return NULL;
+	Uint32 *px = s->pixels;
+	int pitch = s->pitch / 4;
+	for (int y = 0; y < COVER_H; y++) {
+		float t = (float)y / COVER_H;
+		Uint32 c = y < 30 ? (0xFF000000u | (int)(0x10 + 0x18 * (1 - y / 30.f)) << 16 | (int)(0x7C + 0x30 * (1 - y / 30.f)) << 8 | 0x10)
+		                  : (0xFF000000u | (int)(0x1C - 0x0C * t) << 16 | (int)(0x24 - 0x0C * t) << 8 | (int)(0x22 - 0x0C * t));
+		for (int x = 0; x < COVER_W; x++) px[y * pitch + x] = c;
+	}
+	SDL_Color white = { 255, 255, 255, 255 }, dim = { 200, 220, 205, 255 };
+	SDL_Surface *t = text_surface("XBOX", 16, white);
+	if (t) {
+		SDL_Rect d = { (COVER_W - t->w) / 2, (30 - t->h) / 2, t->w, t->h };
+		SDL_BlitSurface(t, NULL, s, &d);
+		SDL_FreeSurface(t);
+	}
+	int y = 42;
+	if (art) {
+		SDL_Rect d = { (COVER_W - art->w) / 2, y, art->w, art->h };
+		SDL_SetSurfaceBlendMode(art, SDL_BLENDMODE_BLEND);
+		SDL_BlitSurface(art, NULL, s, &d);
+		y += art->h + 10;
+	} else y = 90;
+	/* the name, wrapped */
+	char line[96] = "", word[96], tryl[200];
+	const char *p = g->title;
+	int lines = 0, size = art ? 14 : 20;
+	TTF_Font *dummy = NULL;
+	(void)dummy;
+	while (*p && lines < (art ? 3 : 6) && y < COVER_H - 20) {
+		while (*p == ' ') p++;
+		int n = 0;
+		while (p[n] && p[n] != ' ' && n < 95) n++;
+		memcpy(word, p, n);
+		word[n] = 0;
+		p += n;
+		snprintf(tryl, sizeof(tryl), "%s%s%s", line, *line ? " " : "", word);
+		SDL_Surface *m = text_surface(tryl, size, dim);
+		bool fits = m && m->w <= COVER_W - 20;
+		if (m) SDL_FreeSurface(m);
+		if (!fits && *line) {
+			SDL_Surface *ls = text_surface(line, size, dim);
+			if (ls) {
+				SDL_Rect d = { (COVER_W - ls->w) / 2, y, ls->w, ls->h };
+				SDL_BlitSurface(ls, NULL, s, &d);
+				y += ls->h;
+				SDL_FreeSurface(ls);
+			}
+			lines++;
+			snprintf(line, sizeof(line), "%s", word);
+		} else snprintf(line, sizeof(line), "%.95s", tryl);
+	}
+	if (*line && y < COVER_H - 20) {
+		SDL_Surface *ls = text_surface(line, size, dim);
+		if (ls) {
+			SDL_Rect d = { (COVER_W - ls->w) / 2, y, ls->w > COVER_W - 10 ? COVER_W - 10 : ls->w, ls->h };
+			if (ls->w > COVER_W - 10) d.x = 5;
+			SDL_BlitSurface(ls, NULL, s, &d);
+			SDL_FreeSurface(ls);
+		}
+	}
+	return s;
+}
+
+static void cover_set(int i, SDL_Surface *art) {
+	SDL_Surface *s = art;
+	if (!art || art->userdata) {
+		if (art) art->userdata = NULL;
+		s = make_case(&games[i], art);
+		if (art) SDL_FreeSurface(art);
+	}
+	if (!s) return;
+	covers[i].tex = gfx_texture(s);
+	SDL_Surface *r = surf_reflection(s, REFL_H);
+	if (r) {
+		covers[i].refl = gfx_texture(r);
+		if (covers[i].refl) SDL_SetTextureBlendMode(covers[i].refl, SDL_BLENDMODE_BLEND);
+		SDL_FreeSurface(r);
+	}
+	SDL_FreeSurface(s);
+}
+
+static void cover_free(int i) {
+	if (covers[i].tex) SDL_DestroyTexture(covers[i].tex);
+	if (covers[i].refl) SDL_DestroyTexture(covers[i].refl);
+	covers[i].tex = covers[i].refl = NULL;
+	covers[i].tried = false;
+}
+
+static void covers_update(void) {
+	if (!n_games) return;
+	SDL_LockMutex(load_lock);
+	if (load_done >= 0) {
+		int i = load_done;
+		SDL_Surface *s = load_result;
+		load_done = -1;
+		load_result = NULL;
+		SDL_UnlockMutex(load_lock);
+		if (abs(i - sel) <= KEEP_RANGE) cover_set(i, s);
+		else { if (s) SDL_FreeSurface(s); covers[i].tried = false; }
+		SDL_LockMutex(load_lock);
+	}
+	if (load_want < 0 && !load_busy && load_done < 0) {
+		/* nearest cover not yet loaded, working outwards from the selection */
+		for (int d = 0; d <= KEEP_RANGE; d++) {
+			int c[2] = { sel + d, sel - d };
+			for (int k = 0; k < (d ? 2 : 1); k++) {
+				int i = c[k];
+				if (i < 0 || i >= n_games || covers[i].tried) continue;
+				covers[i].tried = true;
+				load_want = i;
+				SDL_CondSignal(load_cond);
+				goto queued;
+			}
+		}
+	}
+queued:
+	SDL_UnlockMutex(load_lock);
+	/* free covers far away */
+	for (int i = 0; i < n_games; i++)
+		if (abs(i - sel) > KEEP_RANGE + 6 && covers[i].tried && covers[i].tex) cover_free(i);
+}
+
+/* ---- drawing ---- */
+
+static void draw_cover(int i, float cx, float cy, float scale, unsigned char shade, unsigned char alpha, bool refl) {
+	float w = COVER_W * scale, h = COVER_H * scale;
+	float x = cx - w / 2, y = cy - h / 2;
+	/* drop shadow */
+	gfx_round_rect(x + 4, y + 6, w, h, 6, 0x00000050, 0x00000070);
+	if (covers[i].tex) {
+		/* opaque covers skip blending, which is much faster in software */
+		SDL_SetTextureBlendMode(covers[i].tex, alpha < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+		gfx_image(covers[i].tex, x, y, w, h, shade, alpha);
+	}
+	else gfx_round_rect(x, y, w, h, 4, 0x26302CFF, 0x1A201EFF);
+	if (refl && covers[i].refl) gfx_image(covers[i].refl, x, y + h + 3, w, REFL_H * scale, shade, alpha);
+}
+
+static void draw_top(void) {
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	char clock[32];
+	int h = t.wHour % 12;
+	snprintf(clock, sizeof(clock), "%d:%02d %s", h ? h : 12, t.wMinute, t.wHour < 12 ? "AM" : "PM");
+	text_draw(28, 18, clock, 18, C_TEXT_DIM, ALIGN_LEFT);
+	float tw = text_width("Box", 26) + text_width("T", 26);
+	text_draw(SCREEN_W / 2 - tw / 2, 12, "T", 26, C_ACCENT, ALIGN_LEFT);
+	text_draw(SCREEN_W / 2 - tw / 2 + text_width("T", 26), 12, "Box", 26, C_TEXT, ALIGN_LEFT);
+	if (n_games) {
+		char c[32];
+		snprintf(c, sizeof(c), "%d / %d", sel + 1, n_games);
+		text_draw(SCREEN_W - 28, 18, c, 18, C_ACCENT, ALIGN_RIGHT);
+	}
+}
+
+static void draw_title_block(float y) {
+	if (!n_games) return;
+	Game *g = &games[sel];
+	text_draw_fit(SCREEN_W / 2, y, g->title, 24, C_TEXT, ALIGN_CENTER, SCREEN_W - 80);
+	char sub[64];
+	if (g->title_id) snprintf(sub, sizeof(sub), "%08X  -  %c:", g->title_id, g->xbe[0]);
+	else snprintf(sub, sizeof(sub), "%c:", g->xbe[0]);
+	text_draw(SCREEN_W / 2, y + 30, sub, 14, C_TEXT_DIM, ALIGN_CENTER);
+}
+
+static void draw_carousel(void) {
+	float cy = 205;
+	/* far covers first, the selected one last */
+	for (int d = 5; d >= 0; d--)
+		for (int side = -1; side <= 1; side += 2) {
+			if (d == 0 && side > 0) continue;
+			int i = (int)floorf(pos + 0.5f) + d * side;
+			if (i < 0 || i >= n_games) continue;
+			float off = i - pos, a = fabsf(off);
+			if (a > 4.6f) continue;
+			float sgn = off < 0 ? -1 : 1;
+			float x = a < 1 ? sgn * a * 175 : sgn * (175 + (a - 1) * 92);
+			float scale = a < 1 ? 1 - 0.38f * a : 0.62f - 0.04f * (a - 1);
+			unsigned char shade = (unsigned char)(a < 1 ? 255 - 100 * a : 155 - 15 * (a - 1));
+			unsigned char alpha = a > 3.6f ? (unsigned char)(255 * (4.6f - a)) : 255;
+			draw_cover(i, SCREEN_W / 2 + x, cy + (1 - scale) * 30, scale, shade, alpha, true);
+		}
+	draw_title_block(388);
+}
+
+#define GRID_COLS 5
+#define GRID_W 102
+#define GRID_H 145
+#define GRID_GX 16
+#define GRID_GY 22
+static float grid_scroll, hl_x, hl_y;
+static bool hl_ready;
+
+static void draw_grid(void) {
+	float total = GRID_COLS * GRID_W + (GRID_COLS - 1) * GRID_GX, x0 = (SCREEN_W - total) / 2, y0 = 66;
+	int row = sel / GRID_COLS, rows = (n_games + GRID_COLS - 1) / GRID_COLS;
+	float target = row - 0.5f;
+	if (target < 0) target = 0;
+	if (target > rows - 2) target = rows - 2 > 0 ? rows - 2 : 0;
+	grid_scroll += (target - grid_scroll) * 0.25f;
+	float tx = x0 + (sel % GRID_COLS) * (GRID_W + GRID_GX), ty = y0 + (row - target) * (GRID_H + GRID_GY);
+	if (!hl_ready) { hl_x = tx; hl_y = ty; hl_ready = true; }
+	hl_x += (tx - hl_x) * 0.3f;
+	hl_y += (ty - hl_y) * 0.3f;
+	gfx_round_rect(hl_x - 7, hl_y - 7, GRID_W + 14, GRID_H + 14, 10, C_ACCENT, C_ACCENT_DK);
+	int first = (int)grid_scroll * GRID_COLS - GRID_COLS;
+	for (int i = first < 0 ? 0 : first; i < n_games && i < first + GRID_COLS * 5; i++) {
+		float x = x0 + (i % GRID_COLS) * (GRID_W + GRID_GX), y = y0 + (i / GRID_COLS - grid_scroll) * (GRID_H + GRID_GY);
+		if (y < 40 - GRID_H || y > 380) continue;
+		float s = (float)GRID_W / COVER_W;
+		unsigned char alpha = 255;
+		if (y > 330) alpha = (unsigned char)(255 * (380 - y) / 50);
+		draw_cover(i, x + GRID_W / 2, y + GRID_H / 2, s, i == sel ? 255 : 200, alpha, false);
+	}
+	draw_title_block(392);
+}
+
+static float list_scroll;
+
+static void draw_list(void) {
+	float x = 36, y0 = 62, rh = 26, w = 330;
+	int rows = 13;
+	float target = sel - rows / 2;
+	if (target > n_games - rows) target = n_games - rows;
+	if (target < 0) target = 0;
+	list_scroll += (target - list_scroll) * 0.3f;
+	draw_panel(x - 10, y0 - 8, w + 20, rows * rh + 16);
+	SDL_Rect clip = { (int)x - 6, (int)y0 - 4, (int)w + 12, (int)(rows * rh) + 8 };
+	SDL_RenderSetClipRect(R, &clip);
+	for (int i = (int)list_scroll - 1; i < n_games && i < list_scroll + rows + 1; i++) {
+		if (i < 0) continue;
+		float y = y0 + (i - list_scroll) * rh;
+		if (i == sel) gfx_round_rect(x - 4, y, w + 8, rh - 2, 7, C_ACCENT, C_ACCENT_DK);
+		text_draw_fit(x + 6, y + 4, games[i].title, 16, i == sel ? C_TEXT : C_TEXT_DIM, ALIGN_LEFT, w - 14);
+	}
+	SDL_RenderSetClipRect(R, NULL);
+	draw_cover(sel, 492, 205, 0.95f, 255, 255, true);
+	draw_title_block(398);
+}
+
+static void draw_hints(void) {
+	float x = 30, y = 446;
+	if (mode == MODE_PROMPT) {
+		x = hint(x, y, BTN_A, "Start");
+		hint(x, y, BTN_B, "Back");
+		return;
+	}
+	if (mode == MODE_MENU) { menu_hints(x, y); return; }
+	if (mode == MODE_MESSAGE || mode == MODE_CREDITS) { hint(x, y, BTN_B, "Close"); return; }
+	if (!n_games) { hint(x, y, BTN_START, "Menu"); return; }
+	x = hint(x, y, BTN_A, "Select");
+	x = hint(x, y, BTN_Y, VIEW_NAMES[(view + 1) % VIEW_COUNT]);
+	x = hint(x, y, BTN_X, "Random");
+	x = hint(x, y, BTN_LR, "Letter");
+	hint(x, y, BTN_START, "Menu");
+}
+
+static void draw_prompt(void) {
+	Game *g = &games[sel];
+	float e = 1 - (1 - prompt_t) * (1 - prompt_t);
+	gfx_rect(0, 0, SCREEN_W, SCREEN_H, (0x060A08 << 8) | (unsigned)(0xD8 * e));
+	float bob = sinf(anim * 0.05f) * 5;
+	draw_cover(sel, 170, 222 + bob, 1.12f, 255, (unsigned char)(255 * e), false);
+
+	float tx = 320, tw = SCREEN_W - tx - 34, ty = 92 + (1 - e) * 16;
+	static int size = 26, size_for = -1;
+	if (size_for != sel) {
+		size_for = sel;
+		static const int sizes[] = { 26, 23, 20, 18, 16 };
+		for (int k = 0; k < 5; k++) {
+			bool wide;
+			size = sizes[k];
+			if (text_wrap_count(g->title, size, tw, &wide) <= 3 && !wide) break;
+		}
+	}
+	unsigned char a = (unsigned char)(255 * e);
+	int lines = text_draw_wrapped(tx, ty, g->title, size, (C_TEXT & 0xFFFFFF00) | a, tw, 3);
+	float y = ty + lines * size * 1.22f + 14;
+	if (g->title_id) {
+		char id[16];
+		snprintf(id, sizeof(id), "%08X", g->title_id);
+		float pw = text_width(id, 15) + 22;
+		gfx_round_rect(tx, y, pw, 26, 13, C_ACCENT_DK, C_ACCENT_DK);
+		text_draw(tx + 11, y + 4, id, 15, C_TEXT, ALIGN_LEFT);
+		y += 36;
+	}
+	text_draw_fit(tx, y, g->dir, 14, (C_TEXT_DIM & 0xFFFFFF00) | a, ALIGN_LEFT, tw);
+	float by = 300, bw = (tw - 12) / 2;
+	button_box(tx, by, bw, BTN_A, "Start", 0x4FC23AFF, 0x2E8A20FF, a);
+	button_box(tx + bw + 12, by, bw, BTN_B, "Back", 0x5B6660FF, 0x353D39FF, a);
+}
+
+static void draw_message(void) {
+	gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08C8);
+	float w = 460, h = 170, x = (SCREEN_W - w) / 2, y = 140;
+	draw_panel(x, y, w, h);
+	text_draw_wrapped(x + 26, y + 26, message, 18, C_TEXT, w - 52, 5);
+}
+
+static const char *const CREDITS[] = {
+	"#TBox " VERSION,
+	"A cover-art game launcher for the original Xbox.",
+	"",
+	"#Built with",
+	"nxdk, the open-source Xbox development kit (XboxDev contributors)",
+	"SDL2, SDL2_image and SDL2_ttf (Sam Lantinga and contributors, zlib licence)",
+	"FreeType, libpng, libjpeg-turbo and zlib",
+	"Liberation Sans font (SIL Open Font License 1.1)",
+	"",
+	"#Art",
+	"Covers come from your own files, or from the title image inside each game.",
+};
+
+static void draw_credits(void) {
+	gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08D8);
+	float w = 560, h = 330, x = (SCREEN_W - w) / 2, y = 64;
+	draw_panel(x, y, w, h);
+	float ty = y + 22;
+	for (unsigned i = 0; i < sizeof(CREDITS) / sizeof(CREDITS[0]); i++) {
+		const char *s = CREDITS[i];
+		if (s[0] == '#') { text_draw(x + 26, ty, s + 1, 18, C_ACCENT, ALIGN_LEFT); ty += 26; }
+		else if (*s) { text_draw_fit(x + 26, ty, s, 14, C_TEXT_DIM, ALIGN_LEFT, w - 52); ty += 20; }
+		else ty += 10;
+	}
+}
+
+/* ---- actions ---- */
+
+static void launch(const char *xbe) {
+	char dev[400];
+	if (!dos_to_device(xbe, dev, sizeof(dev))) {
+		snprintf(message, sizeof(message), "Couldn't find the drive for %s.", xbe);
+		mode = MODE_MESSAGE;
+		return;
+	}
+	save_state();
+	/* a short fade so the switch doesn't look like a crash */
+	for (int i = 0; i <= 12; i++) {
+		gfx_rect(0, 0, SCREEN_W, SCREEN_H, (unsigned)(i * 21));
+		gfx_present();
+	}
+	XLaunchXBE(dev);
+	snprintf(message, sizeof(message), "Couldn't start %s.", xbe);
+	mode = MODE_MESSAGE;
+}
+
+static void set_sel(int i) {
+	if (!n_games) return;
+	if (i < 0) i = 0;
+	if (i >= n_games) i = n_games - 1;
+	sel = i;
+}
+
+static char first_letter(int i) {
+	char c = games[i].sort[0];
+	if (c >= 'a' && c <= 'z') c -= 32;
+	return (c >= 'A' && c <= 'Z') ? c : '#';
+}
+
+/* main menu */
+static void act_view(int v) { (void)v; save_state(); }
+static void act_apps(int v);
+static void act_credits(int v) { (void)v; menu_close_all(); mode = MODE_CREDITS; }
+static void act_dashboard(int v) { (void)v; save_state(); XLaunchXBE(NULL); }
+static void act_restart(int v) { (void)v; save_state(); HalReturnToFirmware(HalRebootRoutine); }
+static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
+static void act_rescan(int v);
+static void act_launch_app(int i) { menu_close_all(); mode = MODE_BROWSE; launch(apps[i].xbe); }
+
+static void open_main_menu(void) {
+	Menu *m = menu_push("Menu");
+	menu_enum(m, "View", &view, VIEW_NAMES, VIEW_COUNT, act_view, "How games are shown. Y also switches.");
+	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
+	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
+	menu_action(m, "Credits", act_credits, 0, NULL);
+	menu_header(m, "Power");
+	menu_action(m, "Exit to dashboard", act_dashboard, 0, "Starts the dashboard your Xbox boots.");
+	menu_action(m, "Restart", act_restart, 0, NULL);
+	menu_action(m, "Turn off", act_off, 0, NULL);
+	mode = MODE_MENU;
+}
+
+static void act_apps(int v) {
+	(void)v;
+	if (!apps) n_apps = apps_scan(&apps);
+	Menu *m = menu_push("Apps");
+	if (!n_apps) menu_text(m, "No apps found", "TBox looks in Apps, Applications, Dashboards and Emulators folders on each drive.");
+	for (int i = 0; i < n_apps && i < MENU_MAX - 1; i++) menu_action(m, apps[i].title, act_launch_app, i, apps[i].dir);
+}
+
+static void scan(void);
+static void act_rescan(int v) { (void)v; menu_close_all(); mode = MODE_BROWSE; scan(); }
+
+static void scan(void) {
+	if (covers) {
+		for (int i = 0; i < n_games; i++) cover_free(i);
+		free(covers);
+		covers = NULL;
+	}
+	SDL_LockMutex(load_lock);
+	/* let a load in progress finish before the list changes */
+	while (load_busy || load_want >= 0) { SDL_UnlockMutex(load_lock); SDL_Delay(5); SDL_LockMutex(load_lock); }
+	if (load_result) SDL_FreeSurface(load_result);
+	load_result = NULL;
+	load_done = -1;
+	free(games);
+	games = NULL;
+	n_games = games_scan(&games, extra_paths);
+	covers = calloc(n_games ? n_games : 1, sizeof(Cover));
+	SDL_UnlockMutex(load_lock);
+	sel = 0;
+	for (int i = 0; i < n_games; i++)
+		if (!strcmp(games[i].xbe, last_xbe)) { sel = i; break; }
+	pos = sel;
+	grid_scroll = sel / GRID_COLS;
+	list_scroll = sel;
+	hl_ready = false;
+}
+
+/* ---- main ---- */
+
+int main(void) {
+	if (!gfx_init()) { XReboot(); return 1; }
+	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
+	pad_init();
+	drives_mount();
+	load_state();
+
+	load_lock = SDL_CreateMutex();
+	load_cond = SDL_CreateCond();
+	SDL_CreateThread(loader, "covers", NULL);
+
+	/* a first frame while the drives are scanned */
+	gfx_background();
+	text_draw(SCREEN_W / 2, 220, "Looking for games...", 20, C_TEXT_DIM, ALIGN_CENTER);
+	gfx_present();
+	scan();
+
+	for (;;) {
+		anim++;
+		text_frame();
+		Input in;
+		pad_read(&in);
+		covers_update();
+
+		switch (mode) {
+		case MODE_MENU:
+			if (!menu_input(&in) && mode == MODE_MENU) mode = MODE_BROWSE;
+			break;
+		case MODE_MESSAGE:
+		case MODE_CREDITS:
+			if (in.down & (BTN_B | BTN_A | BTN_START)) mode = MODE_BROWSE;
+			break;
+		case MODE_PROMPT:
+			if (prompt_t < 1) prompt_t += 0.1f;
+			if (in.down & BTN_B) mode = MODE_BROWSE;
+			else if (in.down & BTN_A && prompt_t > 0.5f) launch(games[sel].xbe);
+			break;
+		default: {
+			if (in.down & BTN_START) { open_main_menu(); break; }
+			if (!n_games) break;
+			if (in.down & BTN_A) { mode = MODE_PROMPT; prompt_t = 0; break; }
+			if (in.down & BTN_Y) { view = (view + 1) % VIEW_COUNT; hl_ready = false; save_state(); }
+			if (in.down & BTN_X && n_games > 1) {
+				int r;
+				do r = rand() % n_games; while (r == sel);
+				set_sel(r);
+			}
+			if (in.down & (BTN_L | BTN_R)) {
+				char cur = first_letter(sel);
+				int i = sel;
+				if (in.down & BTN_R) { while (i < n_games - 1 && first_letter(i) == cur) i++; }
+				else {
+					if (i > 0 && first_letter(i - 1) != cur) i--;
+					char c = first_letter(i);
+					while (i > 0 && first_letter(i - 1) == c) i--;
+				}
+				set_sel(i);
+			}
+			int dx = (in.rep & BTN_RIGHT ? 1 : 0) - (in.rep & BTN_LEFT ? 1 : 0);
+			int dy = (in.rep & BTN_DOWN ? 1 : 0) - (in.rep & BTN_UP ? 1 : 0);
+			if (view == VIEW_GRID) { set_sel(sel + dx); if (dy) { int t = sel + dy * GRID_COLS; if (t >= 0 && t < n_games) set_sel(t); else if (dy > 0) set_sel(n_games - 1); } }
+			else if (view == VIEW_LIST) { set_sel(sel + dy); if (dx) set_sel(sel + dx * 10); }
+			else { set_sel(sel + dx); if (dy) set_sel(sel + dy * 10); }
+		} break;
+		}
+
+		pos += (sel - pos) * 0.22f;
+		if (fabsf(sel - pos) < 0.002f) pos = sel;
+
+		gfx_background();
+		if (!n_games) {
+			text_draw(SCREEN_W / 2, 190, "No games found", 26, C_TEXT, ALIGN_CENTER);
+			text_draw_wrapped(120, 232, "TBox looks in the Games folder on each drive (E:\\Games, F:\\Games, G:\\Games...). Each game needs its own folder with a default.xbe inside.", 16, C_TEXT_DIM, 400, 4);
+		} else if (view == VIEW_GRID) draw_grid();
+		else if (view == VIEW_LIST) draw_list();
+		else draw_carousel();
+		draw_top();
+		if (mode == MODE_PROMPT) draw_prompt();
+		else if (mode == MODE_MENU) menu_draw();
+		else if (mode == MODE_MESSAGE) draw_message();
+		else if (mode == MODE_CREDITS) draw_credits();
+		draw_hints();
+		gfx_present();
+	}
+	return 0;
+}

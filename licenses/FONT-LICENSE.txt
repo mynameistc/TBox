@@ -1,0 +1,5 @@
+The bundled font is Liberation Sans Bold.
+Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo,
+and copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation.
+It is licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org
