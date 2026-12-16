@@ -91,7 +91,8 @@
   /home/claude/nxdk/lib/net/lwip/src/include/lwip/inet.h \
   /home/claude/nxdk/lib/net/lwip/src/include/lwip/errno.h \
   /home/claude/nxdk/lib/pdclib/include/errno.h \
-  /home/claude/nxdk/lib/net/lwip/src/include/lwip/netdb.h
+  /home/claude/nxdk/lib/net/lwip/src/include/lwip/netdb.h \
+  /home/claude/tbox/src/ftp.h
 /home/claude/tbox/src/https.h:
 /home/claude/nxdk/lib/pdclib/include/stddef.h:
 /home/claude/nxdk/lib/pdclib/include/pdclib/_PDCLIB_lib_ext1.h:
@@ -185,3 +186,4 @@
 /home/claude/nxdk/lib/net/lwip/src/include/lwip/errno.h:
 /home/claude/nxdk/lib/pdclib/include/errno.h:
 /home/claude/nxdk/lib/net/lwip/src/include/lwip/netdb.h:
+/home/claude/tbox/src/ftp.h:

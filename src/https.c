@@ -19,7 +19,8 @@
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
 #include <xboxkrnl/xboxkrnl.h>
-#define CLOSESOCK closesocket
+#include "ftp.h"
+#define CLOSESOCK(fd) do { closesocket(fd); net_sock_count(-1); } while (0)
 #else
 #include <sys/socket.h>
 #include <sys/select.h>
@@ -89,6 +90,9 @@ static int tcp_connect(const char *host) {
 	hints.ai_socktype = SOCK_STREAM;
 	if (getaddrinfo(host, "443", &hints, &res) != 0 || !res) return -1;
 	int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+#ifdef NXDK
+	if (fd >= 0) net_sock_count(1);
+#endif
 	if (fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) != 0) { CLOSESOCK(fd); fd = -1; }
 	freeaddrinfo(res);
 	return fd;

@@ -79,8 +79,40 @@ static void reply(Client *c, const char *fmt, ...) {
 	send(c->ctrl, out, n, 0);
 }
 
+/* ---- sockets ----
+ * lwIP has a fixed table of sockets; every one opened is counted so the log can
+ * say how many were in use when a connection was refused. */
+static SDL_atomic_t open_socks;
+void net_sock_count(int delta) { SDL_AtomicAdd(&open_socks, delta); }
+static int sock_new(int domain, int type, int proto) {
+	int s = socket(domain, type, proto);
+	if (s >= 0) net_sock_count(1);
+	return s;
+}
+static int sock_accept(int ls, struct sockaddr *a, socklen_t *al) {
+	int s = accept(ls, a, al);
+	if (s >= 0) net_sock_count(1);
+	return s;
+}
+static void sock_close(int s) {
+	if (s < 0) return;
+	closesocket(s);
+	net_sock_count(-1);
+}
+
+/* waits up to secs for s to be readable (or writable); false on timeout or error,
+   so a client that vanishes mid-transfer can't hold its sockets for ever */
+static bool wait_sock(int s, bool write, int secs) {
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(s, &fds);
+	struct timeval tv = { secs, 0 };
+	return select(s + 1, write ? NULL : &fds, write ? &fds : NULL, NULL, &tv) > 0;
+}
+
 static bool send_all(int s, const char *p, int n) {
 	while (n > 0) {
+		if (!wait_sock(s, true, 30)) return false;
 		int k = send(s, p, n, 0);
 		if (k <= 0) return false;
 		p += k;
@@ -94,6 +126,8 @@ static bool read_line(Client *c) {
 	int n = 0;
 	for (;;) {
 		char ch;
+		/* a client silent for 10 minutes has gone */
+		if (!wait_sock(c->ctrl, false, 600)) return false;
 		int k = recv(c->ctrl, &ch, 1, 0);
 		if (k <= 0) return false;
 		if (ch == '\n') break;
@@ -166,28 +200,28 @@ static int open_data(Client *c) {
 		FD_SET(c->pasv, &fds);
 		struct timeval tv = { 20, 0 };
 		int r = select(c->pasv + 1, &fds, NULL, NULL, &tv);
-		if (r > 0) s = accept(c->pasv, NULL, NULL);
-		if (s < 0) ftp_log("data connection: %s (errno %d)", r > 0 ? "accept failed" : r == 0 ? "nothing connected in 20 s" : "select failed", errno);
-		closesocket(c->pasv);
+		if (r > 0) s = sock_accept(c->pasv, NULL, NULL);
+		if (s < 0) ftp_log("data connection: %s (errno %d, %d sockets open, %d clients)", r > 0 ? "accept failed" : r == 0 ? "nothing connected in 20 s" : "select failed", errno, SDL_AtomicGet(&open_socks), SDL_AtomicGet(&n_clients));
+		sock_close(c->pasv);
 		c->pasv = -1;
 	} else if (c->port_set) {
-		s = socket(AF_INET, SOCK_STREAM, 0);
-		if (s >= 0 && connect(s, (struct sockaddr *)&c->port_addr, sizeof(c->port_addr)) < 0) { closesocket(s); s = -1; }
+		s = sock_new(AF_INET, SOCK_STREAM, 0);
+		if (s >= 0 && connect(s, (struct sockaddr *)&c->port_addr, sizeof(c->port_addr)) < 0) { sock_close(s); s = -1; }
 		c->port_set = false;
 	}
 	return s;
 }
 
 static void cmd_pasv(Client *c, bool extended) {
-	if (c->pasv >= 0) closesocket(c->pasv);
-	c->pasv = socket(AF_INET, SOCK_STREAM, 0);
+	if (c->pasv >= 0) sock_close(c->pasv);
+	c->pasv = sock_new(AF_INET, SOCK_STREAM, 0);
 	struct sockaddr_in a;
 	memset(&a, 0, sizeof(a));
 	a.sin_family = AF_INET;
 	a.sin_addr.s_addr = htonl(INADDR_ANY);
 	a.sin_port = 0;
 	if (c->pasv < 0 || bind(c->pasv, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(c->pasv, 1) < 0) {
-		if (c->pasv >= 0) closesocket(c->pasv);
+		if (c->pasv >= 0) sock_close(c->pasv);
 		c->pasv = -1;
 		reply(c, "425 Can't open a passive connection.");
 		return;
@@ -207,7 +241,7 @@ static void cmd_port(Client *c, const char *arg) {
 	c->port_addr.sin_addr.s_addr = htonl(h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3]);
 	c->port_addr.sin_port = htons(h[4] << 8 | h[5]);
 	c->port_set = true;
-	if (c->pasv >= 0) { closesocket(c->pasv); c->pasv = -1; }
+	if (c->pasv >= 0) { sock_close(c->pasv); c->pasv = -1; }
 	reply(c, "200 PORT OK.");
 }
 
@@ -289,11 +323,11 @@ static void cmd_list(Client *c, const char *arg, bool names_only) {
 		}
 	}
 	FLUSH();
-	closesocket(s);
+	sock_close(s);
 	reply(c, "226 Done.");
 	return;
 fail:
-	closesocket(s);
+	sock_close(s);
 	reply(c, "426 Listing interrupted.");
 #undef FLUSH
 }
@@ -323,7 +357,7 @@ static void cmd_retr(Client *c, const char *arg) {
 		if (!send_all(s, c->buf, got)) { ok = false; break; }
 	}
 	CloseHandle(f);
-	closesocket(s);
+	sock_close(s);
 	reply(c, ok ? "226 Sent." : "426 Transfer stopped.");
 }
 
@@ -378,6 +412,7 @@ static void cmd_stor(Client *c, const char *arg, bool append) {
 	int why = 0;           /* 1 network, 2 disk */
 	unsigned long err = 0;
 	for (;;) {
+		if (!wait_sock(s, false, 30)) { why = 1; err = 116; break; }   /* nothing for 30 s */
 		int got = recv(s, c->buf, BUF_SIZE, 0);
 		if (got < 0) { why = 1; err = errno; break; }
 		if (!got) break;
@@ -386,7 +421,7 @@ static void cmd_stor(Client *c, const char *arg, bool append) {
 		total += got;
 	}
 	CloseHandle(f);
-	closesocket(s);
+	sock_close(s);
 	if (!why && !resume) {
 		/* swap the new file in */
 		SetFileAttributesA(dos, FILE_ATTRIBUTE_NORMAL);
@@ -535,8 +570,8 @@ static int client_thread(void *arg) {
 		else reply(c, "502 %s isn't supported.", cmd);
 		#undef IS
 	}
-	if (c->pasv >= 0) closesocket(c->pasv);
-	closesocket(c->ctrl);
+	if (c->pasv >= 0) sock_close(c->pasv);
+	sock_close(c->ctrl);
 	free(c->buf);
 	free(c);
 	SDL_AtomicAdd(&n_clients, -1);
@@ -565,7 +600,7 @@ static int server_thread(void *unused) {
 
 	for (;;) {
 		while (!want_listen) SDL_Delay(250);
-		int ls = socket(AF_INET, SOCK_STREAM, 0);
+		int ls = sock_new(AF_INET, SOCK_STREAM, 0);
 		struct sockaddr_in a;
 		memset(&a, 0, sizeof(a));
 		a.sin_family = AF_INET;
@@ -574,7 +609,7 @@ static int server_thread(void *unused) {
 		int yes = 1;
 		setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 		if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0) {
-			if (ls >= 0) closesocket(ls);
+			if (ls >= 0) sock_close(ls);
 			listening = false;
 			SDL_Delay(1000);
 			continue;
@@ -589,16 +624,16 @@ static int server_thread(void *unused) {
 			if (select(ls + 1, &fds, NULL, NULL, &tv) <= 0) continue;
 			struct sockaddr_in peer;
 			socklen_t pl = sizeof(peer);
-			int s = accept(ls, (struct sockaddr *)&peer, &pl);
+			int s = sock_accept(ls, (struct sockaddr *)&peer, &pl);
 			if (s < 0) { SDL_Delay(100); continue; }
 			if (SDL_AtomicGet(&n_clients) >= MAX_CLIENTS) {
 				const char *busy = "421 Too many connections, try again soon.\r\n";
 				send(s, busy, strlen(busy), 0);
-				closesocket(s);
+				sock_close(s);
 				continue;
 			}
 			Client *c = calloc(1, sizeof(Client));
-			if (!c) { closesocket(s); continue; }
+			if (!c) { sock_close(s); continue; }
 			c->ctrl = s;
 			c->pasv = -1;
 			struct sockaddr_in me;
@@ -609,10 +644,10 @@ static int server_thread(void *unused) {
 			track(s, true);
 			SDL_Thread *t = SDL_CreateThread(client_thread, "ftp-client", c);
 			if (t) SDL_DetachThread(t);
-			else { track(s, false); closesocket(s); free(c); SDL_AtomicAdd(&n_clients, -1); }
+			else { track(s, false); sock_close(s); free(c); SDL_AtomicAdd(&n_clients, -1); }
 		}
 		/* turned off: stop listening and hang up on everyone */
-		closesocket(ls);
+		sock_close(ls);
 		listening = false;
 		SDL_LockMutex(track_lock);
 		for (int i = 0; i < MAX_CLIENTS; i++) if (tracked[i] >= 0) shutdown(tracked[i], SHUT_RDWR);

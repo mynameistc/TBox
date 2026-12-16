@@ -13,3 +13,5 @@ bool ftp_listening(void);
 const char *ftp_status(void);
 bool ftp_ready(void);          /* the network is up */
 int ftp_clients(void);
+
+void net_sock_count(int delta);   /* other code that opens sockets reports them here */
