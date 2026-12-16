@@ -50,11 +50,10 @@ const char *drive_device(char letter) {
 	return NULL;
 }
 
-bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long *total_bytes) {
-	const char *dev = drive_device(letter);
-	if (!dev) return false;
-	char path[64];
-	snprintf(path, sizeof(path), "%s\\", dev);
+static unsigned long space_status;   /* why the last drive_space() failed, for the screen */
+
+/* opens path (an object path like \Device\Harddisk0\Partition1\ or \??\E:\) and asks for its size */
+static bool space_query(const char *path, bool full, unsigned long long *free_bytes, unsigned long long *total_bytes) {
 	ANSI_STRING name;
 	RtlInitAnsiString(&name, path);
 	OBJECT_ATTRIBUTES oa;
@@ -62,17 +61,56 @@ bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long
 	IO_STATUS_BLOCK io;
 	HANDLE h;
 	NTSTATUS st = NtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_WRITE,
-	                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE);
-	if (!NT_SUCCESS(st)) return false;
-	FILE_FS_SIZE_INFORMATION fs;
-	st = NtQueryVolumeInformationFile(h, &io, &fs, sizeof(fs), FileFsSizeInformation);
+	                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE | FILE_OPEN_FOR_FREE_SPACE_QUERY);
+	if (!NT_SUCCESS(st)) { space_status = (unsigned long)st; return false; }
+	unsigned long long unit, total, avail;
+	if (full) {
+		FILE_FS_FULL_SIZE_INFORMATION fs;
+		memset(&fs, 0, sizeof(fs));
+		st = NtQueryVolumeInformationFile(h, &io, &fs, sizeof(fs), FileFsFullSizeInformation);
+		unit = (unsigned long long)fs.BytesPerSector * fs.SectorsPerAllocationUnit;
+		total = fs.TotalAllocationUnits.QuadPart;
+		avail = fs.ActualAvailableAllocationUnits.QuadPart;
+	} else {
+		FILE_FS_SIZE_INFORMATION fs;
+		memset(&fs, 0, sizeof(fs));
+		st = NtQueryVolumeInformationFile(h, &io, &fs, sizeof(fs), FileFsSizeInformation);
+		unit = (unsigned long long)fs.BytesPerSector * fs.SectorsPerAllocationUnit;
+		total = fs.TotalAllocationUnits.QuadPart;
+		avail = fs.AvailableAllocationUnits.QuadPart;
+	}
 	NtClose(h);
-	if (!NT_SUCCESS(st)) return false;
-	unsigned long long unit = (unsigned long long)fs.BytesPerSector * fs.SectorsPerAllocationUnit;
-	*total_bytes = unit * fs.TotalAllocationUnits.QuadPart;
-	*free_bytes = unit * fs.AvailableAllocationUnits.QuadPart;
+	if (!NT_SUCCESS(st)) { space_status = (unsigned long)st; return false; }
+	if (!unit || !total) { space_status = 0xE0000001; return false; }   /* answered, but with nothing */
+	*total_bytes = unit * total;
+	*free_bytes = unit * avail;
 	return true;
 }
+
+bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long *total_bytes) {
+	letter = toupper((unsigned char)letter);
+	char path[64];
+	const char *dev = drive_device(letter);
+	space_status = 0xE0000002;   /* drive not mounted */
+	for (int full = 0; full < 2; full++) {
+		if (dev) {
+			snprintf(path, sizeof(path), "%s\\", dev);
+			if (space_query(path, full, free_bytes, total_bytes)) return true;
+		}
+		snprintf(path, sizeof(path), "\\??\\%c:\\", letter);
+		if (space_query(path, full, free_bytes, total_bytes)) return true;
+	}
+	char root[4] = { letter, ':', '\\', 0 };
+	ULARGE_INTEGER avail, total, freeb;
+	if (GetDiskFreeSpaceExA(root, &avail, &total, &freeb) && total.QuadPart) {
+		*free_bytes = freeb.QuadPart;
+		*total_bytes = total.QuadPart;
+		return true;
+	}
+	return false;
+}
+
+unsigned long drive_space_error(void) { return space_status; }
 
 bool dos_to_device(const char *dos, char *out, int n) {
 	if (!dos || !dos[0] || dos[1] != ':') return false;

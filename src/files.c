@@ -316,7 +316,7 @@ static void list_dir(void) {
 			fmt_size(fb, a, sizeof(a));
 			fmt_size(tb, t, sizeof(t));
 			snprintf(free_text, sizeof(free_text), "%s free of %s", a, t);
-		}
+		} else snprintf(free_text, sizeof(free_text), "Free space unknown (%08lX)", drive_space_error());
 	}
 	if (sel >= n_ents) sel = n_ents ? n_ents - 1 : 0;
 }

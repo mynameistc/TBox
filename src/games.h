@@ -16,6 +16,7 @@ int drives_list(char *letters);           /* mounted drive letters, C: excluded 
 bool dos_to_device(const char *dos, char *out, int n);
 /* free and total bytes on a drive, asked of the partition itself */
 bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long *total_bytes);
+unsigned long drive_space_error(void);   /* status code from the last failed drive_space() */
 
 /* games: <drive>:\Games\... ; apps: <drive>:\Apps\... and \Dashboards\... */
 int games_scan(Game **out, const char *extra_paths);

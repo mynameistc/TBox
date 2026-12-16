@@ -19,7 +19,7 @@
 #include "files.h"
 #include "xsys.h"
 
-#define VERSION "0.20"
+#define VERSION "0.21"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -934,9 +934,10 @@ static void act_info(int v) {
 	for (int i = -1; i < n; i++) {
 		char letter = i < 0 ? 'C' : letters[i];
 		unsigned long long fb, tb;
-		if (!drive_space(letter, &fb, &tb)) continue;
 		char l[8] = { letter, ':', 0 };
-		snprintf(b, sizeof(b), "%.1f GB free of %.1f GB", fb / 1073741824.0, tb / 1073741824.0);
+		if (drive_space(letter, &fb, &tb))
+			snprintf(b, sizeof(b), "%.1f GB free of %.1f GB", fb / 1073741824.0, tb / 1073741824.0);
+		else snprintf(b, sizeof(b), "Unknown (%08lX)", drive_space_error());
 		menu_info(m, l, b, NULL);
 	}
 	menu_header(m, "TBox");
