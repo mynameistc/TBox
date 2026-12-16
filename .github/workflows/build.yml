@@ -14,7 +14,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang lld llvm cmake bison flex
 
       - name: Get nxdk
-        run: git clone --recursive --depth 1 --shallow-submodules https://github.com/XboxDev/nxdk.git ../nxdk
+        run: |
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/XboxDev/nxdk.git ../nxdk
           # lwIP's heap is 16 KB in nxdk; TBox gives it 256 KB so FTP transfers
           # don't run it dry while TBox's pictures use the rest of the memory
           sed -i 's/^#define MEM_SIZE .*/#define MEM_SIZE                        262144/' ../nxdk/lib/net/nforceif/include/lwipopts.h
