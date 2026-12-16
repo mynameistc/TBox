@@ -15,6 +15,7 @@
 #include <hal/xbox.h>
 #include <windows.h>
 #include <nxdk/mount.h>
+#include <SDL.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -79,10 +80,10 @@ static bool xbe_ok(const char *dos) {
 }
 
 /* C:\\tboxboot_log.txt says what the launcher decided, last start only */
-static FILE *logf;
+static FILE *log_fp;
 static void logline(const char *a, const char *b) {
-	if (!logf) logf = fopen("C:\\tboxboot_log.txt", "w");
-	if (logf) { fprintf(logf, "%s%s\n", a, b); fflush(logf); }
+	if (!log_fp) log_fp = fopen("C:\\tboxboot_log.txt", "w");
+	if (log_fp) { fprintf(log_fp, "%s%s\n", a, b); fflush(log_fp); }
 }
 
 static void start(const char *dos) {
@@ -91,7 +92,7 @@ static void start(const char *dos) {
 	char dev[400];
 	snprintf(dev, sizeof(dev), "\\Device\\Harddisk0\\Partition%d%s", p, dos + 2);
 	logline("starting ", dev);
-	if (logf) { fclose(logf); logf = NULL; }
+	if (log_fp) { fclose(log_fp); log_fp = NULL; }
 	XLaunchXBE(dev);   /* returns only if it failed */
 	logline("  that failed: ", dos);
 }
@@ -122,6 +123,27 @@ static int failed_starts(const char *tbox) {
 	if (fscanf(f, "%d", &n) != 1) n = 1;
 	fclose(f);
 	return n;
+}
+
+/* true if B is held on any controller during a short look (nothing on screen).
+   The launcher used to wait for this; the 0.23 build without SDL wouldn't
+   load on a real Xbox (error 13), so it's linked and used again, briefly. */
+static bool b_held(void) {
+	if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0) return false;
+	Uint32 until = SDL_GetTicks() + 400;
+	bool held = false;
+	while (!held && SDL_GetTicks() < until) {
+		SDL_Event e;
+		while (SDL_PollEvent(&e)) {}
+		for (int i = 0; i < SDL_NumJoysticks(); i++) {
+			if (!SDL_IsGameController(i)) continue;
+			SDL_GameController *c = SDL_GameControllerOpen(i);
+			if (c && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B)) held = true;
+		}
+		SDL_Delay(30);
+	}
+	SDL_Quit();
+	return held;
 }
 
 /* ---- screen ----
@@ -189,6 +211,8 @@ static void say(const char *s, unsigned colour) {
 #define C_GREEN 0xFF5DC23A
 
 int main(void) {
+	/* D: is this launcher's own folder (C:\), so this works before anything is mounted */
+	{ FILE *f = fopen("D:\\tboxboot_ran.txt", "w"); if (f) { fputs("launcher started\n", f); fclose(f); } }
 	for (unsigned i = 0; i < sizeof(DRIVES) / sizeof(DRIVES[0]); i++) {
 		char root[48];
 		snprintf(root, sizeof(root), "\\Device\\Harddisk0\\Partition%d\\", DRIVES[i].part);
@@ -224,7 +248,9 @@ int main(void) {
 	int fails = failed_starts(tbox);
 	snprintf(n, sizeof(n), "%d", fails);
 	logline("  failed starts in a row: ", n);
-	if (tbox_ok && fails < 3) start(tbox);
+	bool want_backup = b_held();
+	if (want_backup) logline("B held: ", "backup");
+	if (tbox_ok && fails < 3 && !want_backup) start(tbox);
 	bool backup_ok = xbe_ok(backup);
 	logline("Backup: ", backup);
 	logline("  ", why);
