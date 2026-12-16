@@ -87,6 +87,15 @@ int main(void) {
 	debugPrint("\n\n   Starting TBox...\n   (hold B for the backup dashboard)\n");
 	bool want_backup = b_held();
 
+	/* an update uploaded while TBox was running waits as default.xbe.new */
+	char pending[310];
+	snprintf(pending, sizeof(pending), "%s.new", tbox);
+	if (exists(pending)) {
+		debugPrint("\n   Installing the TBox update...\n");
+		SetFileAttributesA(tbox, FILE_ATTRIBUTE_NORMAL);
+		DeleteFileA(tbox);
+		MoveFileA(pending, tbox);
+	}
 	if (!want_backup && exists(tbox)) start(tbox);
 	if (exists(backup)) {
 		debugPrint("\n   Starting the backup dashboard...\n");

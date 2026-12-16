@@ -14,6 +14,8 @@
 #include <windows.h>
 #include <SDL.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -153,6 +155,9 @@ static bool is_dir(const char *dos) {
 
 /* ---- data connections ---- */
 
+static const char *base_of(const char *p) { const char *b = strrchr(p, '\\'); return b ? b + 1 : p; }
+static void ftp_log(const char *fmt, ...);
+
 static int open_data(Client *c) {
 	int s = -1;
 	if (c->pasv >= 0) {
@@ -160,7 +165,9 @@ static int open_data(Client *c) {
 		FD_ZERO(&fds);
 		FD_SET(c->pasv, &fds);
 		struct timeval tv = { 20, 0 };
-		if (select(c->pasv + 1, &fds, NULL, NULL, &tv) > 0) s = accept(c->pasv, NULL, NULL);
+		int r = select(c->pasv + 1, &fds, NULL, NULL, &tv);
+		if (r > 0) s = accept(c->pasv, NULL, NULL);
+		if (s < 0) ftp_log("data connection: %s (errno %d)", r > 0 ? "accept failed" : r == 0 ? "nothing connected in 20 s" : "select failed", errno);
 		closesocket(c->pasv);
 		c->pasv = -1;
 	} else if (c->port_set) {
@@ -320,32 +327,87 @@ static void cmd_retr(Client *c, const char *arg) {
 	reply(c, ok ? "226 Sent." : "426 Transfer stopped.");
 }
 
+/* a line in D:\ftp_log.txt, for working out failed transfers */
+static void ftp_log(const char *fmt, ...) {
+	static SDL_mutex *lk;
+	if (!lk) lk = SDL_CreateMutex();
+	char line[400];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	SDL_LockMutex(lk);
+	FILE *f = fopen("D:\\ftp_log.txt", "a");
+	if (f) { fprintf(f, "%s\n", line); fclose(f); }
+	SDL_UnlockMutex(lk);
+}
+
+/* uploads go to a temporary file first, so a failed upload never leaves a
+   half-written copy in place of the file that was there */
 static void cmd_stor(Client *c, const char *arg, bool append) {
-	char path[300], dos[320];
+	char path[300], dos[320], tmp[340];
 	ftp_resolve(c, arg, path, sizeof(path));
 	if (!to_dos(path, dos, sizeof(dos)) || is_dir(dos)) { c->rest = 0; reply(c, "553 Can't write there."); return; }
-	DWORD how = append || c->rest ? OPEN_ALWAYS : CREATE_ALWAYS;
-	HANDLE f = CreateFileA(dos, GENERIC_WRITE, 0, NULL, how, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE) { c->rest = 0; reply(c, "553 Can't create the file."); return; }
-	LARGE_INTEGER o;
-	o.QuadPart = append ? 0 : c->rest;
-	SetFilePointerEx(f, o, NULL, append ? FILE_END : FILE_BEGIN);
-	if (c->rest && !append) SetEndOfFile(f);
+	bool resume = append || c->rest;
+	snprintf(tmp, sizeof(tmp), "%s.part", dos);
+	const char *target = resume ? dos : tmp;
+	HANDLE f = CreateFileA(target, GENERIC_WRITE, 0, NULL, resume ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE) {
+		ftp_log("STOR %s: can't create (error %lu)", dos, GetLastError());
+		c->rest = 0;
+		reply(c, "553 Can't create the file (error %lu).", GetLastError());
+		return;
+	}
+	if (resume) {
+		LARGE_INTEGER o;
+		o.QuadPart = append ? 0 : c->rest;
+		SetFilePointerEx(f, o, NULL, append ? FILE_END : FILE_BEGIN);
+		if (!append) SetEndOfFile(f);
+	}
 	c->rest = 0;
 	reply(c, "150 Ready.");
 	int s = open_data(c);
-	if (s < 0) { CloseHandle(f); reply(c, "425 Can't open the data connection."); return; }
-	bool ok = true;
+	if (s < 0) {
+		CloseHandle(f);
+		if (!resume) DeleteFileA(tmp);
+		ftp_log("STOR %s: no data connection", dos);
+		reply(c, "425 Can't open the data connection.");
+		return;
+	}
+	unsigned long long total = 0;
+	int why = 0;           /* 1 network, 2 disk */
+	unsigned long err = 0;
 	for (;;) {
 		int got = recv(s, c->buf, BUF_SIZE, 0);
-		if (got < 0) { ok = false; break; }
+		if (got < 0) { why = 1; err = errno; break; }
 		if (!got) break;
 		DWORD w = 0;
-		if (!WriteFile(f, c->buf, got, &w, NULL) || w != (DWORD)got) { ok = false; break; }
+		if (!WriteFile(f, c->buf, got, &w, NULL) || w != (DWORD)got) { why = 2; err = GetLastError(); break; }
+		total += got;
 	}
 	CloseHandle(f);
 	closesocket(s);
-	reply(c, ok ? "226 Saved." : "451 Couldn't save it all (is the drive full?).");
+	if (!why && !resume) {
+		/* swap the new file in */
+		SetFileAttributesA(dos, FILE_ATTRIBUTE_NORMAL);
+		DeleteFileA(dos);
+		if (!MoveFileA(tmp, dos)) {
+			/* the old file is in use (TBox itself, say): keep the new one as
+			   <name>.new, which the TBox launcher swaps in at the next start */
+			char nw[340];
+			snprintf(nw, sizeof(nw), "%s.new", dos);
+			DeleteFileA(nw);
+			if (MoveFileA(tmp, nw)) { ftp_log("STOR %s: in use, saved as .new", dos); reply(c, "226 Saved. It replaces the file in use when the Xbox restarts."); return; }
+			why = 3;
+			err = GetLastError();
+		}
+	}
+	if (!why) { reply(c, "226 Saved."); return; }
+	if (!resume && why != 3) DeleteFileA(tmp);
+	ftp_log("STOR %s: %s after %llu bytes (error %lu)", dos, why == 1 ? "connection lost" : why == 2 ? "couldn't write" : "couldn't replace the old file", total, err);
+	if (why == 1) reply(c, "426 The connection dropped after %llu bytes (error %lu).", total, err);
+	else if (why == 2) reply(c, "451 Couldn't write to the drive after %llu bytes (error %lu). Is it full?", total, err);
+	else reply(c, "451 Saved as %s.part, but couldn't replace the old file (error %lu).", base_of(dos), err);
 }
 
 /* deletes a folder and everything in it */
