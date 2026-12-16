@@ -26,6 +26,7 @@ void pad_read(Input *in);
 
 void draw_panel(float x, float y, float w, float h);
 float hint(float x, float y, unsigned button, const char *label);
+void hints_flush(float center_x);   /* draws the hints given this frame, centred */
 void button_glyph(float x, float y, unsigned button, unsigned char alpha);
 void button_box(float x, float y, float w, unsigned button, const char *label, rgba top, rgba bot, unsigned char alpha);
 

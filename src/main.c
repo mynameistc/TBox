@@ -19,7 +19,7 @@
 #include "files.h"
 #include "xsys.h"
 
-#define VERSION "0.18"
+#define VERSION "0.19"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -514,7 +514,7 @@ static void draw_list(void) {
 	draw_title_block(398 + OY);
 }
 
-static void draw_hints(void) {
+static void draw_hints_list(void) {
 	float x = 30, y = SCREEN_H - 34;
 	if (mode == MODE_PROMPT) {
 		x = hint(x, y, BTN_A, "Start");
@@ -532,6 +532,11 @@ static void draw_hints(void) {
 	x = hint(x, y, BTN_X, "Random");
 	x = hint(x, y, BTN_LR, "Letter");
 	hint(x, y, BTN_START, "Menu");
+}
+
+static void draw_hints(void) {
+	draw_hints_list();
+	hints_flush(SCREEN_W / 2);
 }
 
 static void draw_prompt(void) {

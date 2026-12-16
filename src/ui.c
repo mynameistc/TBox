@@ -83,41 +83,91 @@ void draw_panel(float x, float y, float w, float h) {
 	gfx_round_rect(x, y, w, h, 14, 0x1C2620F8u, 0x101612F8u);
 }
 
+static rgba fade(rgba c, unsigned char a) {
+	return (c & 0xFFFFFF00u) | ((c & 0xFF) * a / 255);
+}
+
+/* a glossy domed face button, like the jewel buttons on the Xbox controller */
+static void face_button(float x, float y, const char *t, rgba hi, rgba base, rgba dark, rgba letter, unsigned char a) {
+	gfx_circle(x + 11, y + 12, 11, fade(0x00000070, a));            /* soft shadow */
+	gfx_round_rect(x, y, 22, 22, 11, fade(dark, a), fade(dark, a));  /* rim */
+	gfx_round_rect(x + 1.5f, y + 1.5f, 19, 19, 9, fade(hi, a), fade(base, a));
+	gfx_round_rect(x + 5, y + 2.5f, 12, 7, 4, fade(0xFFFFFF60, a), fade(0xFFFFFF08, a));  /* shine */
+	text_draw(x + 11, y + 3, t, 14, fade(letter, a), ALIGN_CENTER);
+}
+
+static void pill_button(float x, float y, float w, const char *t, rgba hi, rgba lo, rgba rim, rgba letter, unsigned char a) {
+	gfx_round_rect(x, y + 2, w, 18, 9, fade(rim, a), fade(rim, a));
+	gfx_round_rect(x + 1.5f, y + 3.5f, w - 3, 15, 7, fade(hi, a), fade(lo, a));
+	text_draw(x + w / 2, y + 4, t, 11, fade(letter, a), ALIGN_CENTER);
+}
+
+static void trigger(float x, float y, const char *t, unsigned char a) {
+	gfx_round_rect(x, y + 1, 18, 20, 6, fade(0x0C0E0DFF, a), fade(0x0C0E0DFF, a));
+	gfx_round_rect(x + 1.5f, y + 2.5f, 15, 17, 5, fade(0x6A706CFF, a), fade(0x2A2E2BFF, a));
+	text_draw(x + 9, y + 4, t, 12, fade(0xF2F4F2FF, a), ALIGN_CENTER);
+}
+
+static void dpad_lr(float x, float y, unsigned char a) {
+	/* a little d-pad with its left and right arms lit */
+	gfx_circle(x + 11, y + 11, 11, fade(0x2E3431FF, a));
+	gfx_round_rect(x + 8, y + 2, 6, 18, 2, fade(0x7A827DFF, a), fade(0x555C58FF, a));
+	gfx_round_rect(x + 2, y + 8, 18, 6, 2, fade(0xE6ECE8FF, a), fade(0xB9C2BCFF, a));
+	gfx_circle(x + 11, y + 11, 2, fade(0x2A2E2BFF, a));
+}
+
 void button_glyph(float x, float y, unsigned btn, unsigned char a) {
-	/* x,y = top-left of a 22px glyph */
-	const char *t = NULL;
-	rgba c = 0;
+	/* x,y = top-left of a 22px-high glyph */
 	switch (btn) {
-	case BTN_A: t = "A"; c = 0x4FB52EFF; break;
-	case BTN_B: t = "B"; c = 0xD8343AFF; break;
-	case BTN_X: t = "X"; c = 0x2F6BD6FF; break;
-	case BTN_Y: t = "Y"; c = 0xE8B723FF; break;
-	default: break;
+	case BTN_A: face_button(x, y, "A", 0x8EE35FFF, 0x3D9A1FFF, 0x1D4A0FFF, 0xFFFFFFFF, a); return;
+	case BTN_B: face_button(x, y, "B", 0xFF7A7AFF, 0xC4202AFF, 0x5E0E12FF, 0xFFFFFFFF, a); return;
+	case BTN_X: face_button(x, y, "X", 0x7FB0FFFF, 0x2357C4FF, 0x0F275EFF, 0xFFFFFFFF, a); return;
+	case BTN_Y: face_button(x, y, "Y", 0xFFE680FF, 0xE0A810FF, 0x6A4E05FF, 0x3A2A00FF, a); return;
+	case BTN_WHITE: face_button(x, y, "", 0xFFFFFFFF, 0xC9CFCBFF, 0x5A605CFF, 0, a); return;
+	case BTN_BLACK: face_button(x, y, "", 0x5A605CFF, 0x141615FF, 0x000000FF, 0, a); return;
+	case BTN_START: pill_button(x, y, 50, "START", 0xF4F6F4FF, 0xB4BCB6FF, 0x3A3F3CFF, 0x1A201DFF, a); return;
+	case BTN_BACK: pill_button(x, y, 46, "BACK", 0x5A605CFF, 0x1E2220FF, 0x0C0E0DFF, 0xF2F4F2FF, a); return;
+	case BTN_LR: trigger(x, y, "L", a); trigger(x + 21, y, "R", a); return;
+	case BTN_DPAD_LR: dpad_lr(x, y, a); return;
+	default: pill_button(x, y, 26, "?", 0xF4F6F4FF, 0xB4BCB6FF, 0x3A3F3CFF, 0x1A201DFF, a); return;
 	}
-	if (t) {
-		gfx_circle(x + 11, y + 11, 11, (c & 0xFFFFFF00) | a);
-		text_draw(x + 11, y + 2, t, 15, (btn == BTN_Y ? 0x202020FF : 0xFFFFFFFF) & (0xFFFFFF00 | a), ALIGN_CENTER);
-		return;
-	}
-	const char *label = btn == BTN_START ? "START" : btn == BTN_BACK ? "BACK" : btn == BTN_LR ? "L / R" :
-	                    btn == BTN_DPAD_LR ? "< >" : btn == BTN_WHITE ? "WHITE" : btn == BTN_BLACK ? "BLACK" : "?";
-	float w = text_width(label, 12) + 14;
-	gfx_round_rect(x, y + 2, w, 18, 9, (0xE6ECE8FF & 0xFFFFFF00) | a, (0xB9C2BCFF & 0xFFFFFF00) | a);
-	text_draw(x + w / 2, y + 4, label, 12, (0x1A201DFF & 0xFFFFFF00) | a, ALIGN_CENTER);
 }
 
 static float glyph_w(unsigned btn) {
-	if (btn & (BTN_A | BTN_B | BTN_X | BTN_Y)) return 22;
-	const char *label = btn == BTN_START ? "START" : btn == BTN_BACK ? "BACK" : btn == BTN_LR ? "L / R" :
-	                    btn == BTN_DPAD_LR ? "< >" : btn == BTN_WHITE ? "WHITE" : btn == BTN_BLACK ? "BLACK" : "?";
-	return text_width(label, 12) + 14;
+	switch (btn) {
+	case BTN_START: return 50;
+	case BTN_BACK: return 46;
+	case BTN_LR: return 39;
+	default: return btn & (BTN_A | BTN_B | BTN_X | BTN_Y | BTN_WHITE | BTN_BLACK | BTN_DPAD_LR) ? 22 : 26;
+	}
 }
 
+/* hints are collected during the frame and drawn centred by hints_flush() */
+#define HINT_MAX 10
+static struct { unsigned btn; char label[32]; float y; } hq[HINT_MAX];
+static int nhq;
+
 float hint(float x, float y, unsigned btn, const char *label) {
-	button_glyph(x, y, btn, 255);
-	x += glyph_w(btn) + 7;
-	text_draw(x, y + 2, label, 16, C_TEXT, ALIGN_LEFT);
-	return x + text_width(label, 16) + 20;
+	if (nhq < HINT_MAX) {
+		hq[nhq].btn = btn;
+		snprintf(hq[nhq].label, sizeof(hq[nhq].label), "%s", label);
+		hq[nhq].y = y;
+		nhq++;
+	}
+	return x + glyph_w(btn) + 7 + text_width(label, 16) + 26;
+}
+
+void hints_flush(float center_x) {
+	float w = 0;
+	for (int i = 0; i < nhq; i++) w += glyph_w(hq[i].btn) + 7 + text_width(hq[i].label, 16) + (i ? 26 : 0);
+	float x = center_x - w / 2;
+	for (int i = 0; i < nhq; i++) {
+		button_glyph(x, hq[i].y, hq[i].btn, 255);
+		x += glyph_w(hq[i].btn) + 7;
+		text_draw(x, hq[i].y + 2, hq[i].label, 16, C_TEXT, ALIGN_LEFT);
+		x += text_width(hq[i].label, 16) + 26;
+	}
+	nhq = 0;
 }
 
 void button_box(float x, float y, float w, unsigned btn, const char *label, rgba top, rgba bot, unsigned char a) {
