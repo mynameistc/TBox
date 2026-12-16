@@ -49,15 +49,15 @@ static void set_mode_name(DWORD enc, bool wide) {
 }
 
 static bool init_gpu(int res) {
-	/* best first. Automatic picks 720p: progressive, and the lightest on
-	   memory. 1080i is full 32-bit colour, with 16-bit only as a fallback if
-	   the Xbox can't find the memory for it. */
+	/* best first. Automatic picks 1080i (the Xbox's 720p timing came out
+	   shifted on a real setup, 1080i didn't), in full 32-bit colour, with
+	   16-bit and then 720p only as fallbacks if memory runs short. */
 	static const int modes[][3] = { { 1280, 720, 32 }, { 1920, 1080, 32 }, { 1920, 1080, 16 }, { 640, 480, 32 } };
 	int order[4] = { 0, 1, 2, 3 };
 	int count = 4;
-	if (res == RES_1080I) { order[0] = 1; order[1] = 2; order[2] = 0; order[3] = 3; }
+	if (res == RES_1080I || res == RES_AUTO) { order[0] = 1; order[1] = 2; order[2] = 0; order[3] = 3; }
 	else if (res == RES_480) { order[0] = 3; count = 1; }
-	else if (res == RES_AUTO || res == RES_720P) { order[1] = 3; count = 2; }
+	else if (res == RES_720P) { order[1] = 3; count = 2; }
 	for (int i = 0; i < count; i++) {
 		const int *m = modes[order[i]];
 		if (!XVideoSetMode(m[0], m[1], m[2], REFRESH_DEFAULT)) continue;

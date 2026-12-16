@@ -10,7 +10,7 @@ A cover-art game launcher for the original Xbox, in the style of TCube and TStat
 
 ## Video
 
-TBox draws with the Xbox's graphics chip, swapping in each frame at the TV's refresh so there's no tearing. By default it uses 720p if your Xbox's video settings allow it, otherwise 480. 1080i (full 32-bit colour) is available in **Menu → Video**; choose **Restart TBox to switch**.
+TBox draws with the Xbox's graphics chip, swapping in each frame at the TV's refresh so there's no tearing. By default it uses 1080i (full 32-bit colour) if your Xbox's video settings allow it, then 720p, then 480. Pick a mode yourself in **Menu → Video**, then choose **Restart TBox to switch**.
 
 If the picture is cut off on one side, move it with **Menu → Video → Picture position**.
 

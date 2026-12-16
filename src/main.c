@@ -16,7 +16,7 @@
 #include "ftp.h"
 #include "artdl.h"
 
-#define VERSION "0.12"
+#define VERSION "0.13"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
