@@ -43,10 +43,15 @@ static bool exists(const char *dos) {
 
 /* true if dos is a whole XBE: the right header, and every section's data
    actually in the file (a cut-off upload fails this) */
+static char why[200];   /* what xbe_ok() found, for the log */
+
 static bool xbe_ok(const char *dos) {
+	snprintf(why, sizeof(why), "missing");
 	if (!exists(dos)) return false;
 	FILE *f = fopen(dos, "rb");
+	snprintf(why, sizeof(why), "can't open (error %lu)", GetLastError());
 	if (!f) return false;
+	snprintf(why, sizeof(why), "not an XBE header");
 	unsigned char h[0x180];
 	bool ok = fread(h, 1, sizeof(h), f) == sizeof(h) && !memcmp(h, "XBEH", 4);
 	if (ok) {
@@ -65,10 +70,19 @@ static bool xbe_ok(const char *dos) {
 			memcpy(&raw, sh + 12, 4);
 			memcpy(&rsize, sh + 16, 4);
 			ok = (unsigned long long)raw + rsize <= (unsigned long long)size;
+			if (!ok) snprintf(why, sizeof(why), "cut off: section %u needs %u bytes, file has %ld", i, raw + rsize, size);
 		}
+		if (ok) snprintf(why, sizeof(why), "ok, %ld bytes", size);
 	}
 	fclose(f);
 	return ok;
+}
+
+/* C:\\tboxboot_log.txt says what the launcher decided, last start only */
+static FILE *logf;
+static void logline(const char *a, const char *b) {
+	if (!logf) logf = fopen("C:\\tboxboot_log.txt", "w");
+	if (logf) { fprintf(logf, "%s%s\n", a, b); fflush(logf); }
 }
 
 static void start(const char *dos) {
@@ -76,7 +90,10 @@ static void start(const char *dos) {
 	if (!p || dos[1] != ':') return;
 	char dev[400];
 	snprintf(dev, sizeof(dev), "\\Device\\Harddisk0\\Partition%d%s", p, dos + 2);
+	logline("starting ", dev);
+	if (logf) { fclose(logf); logf = NULL; }
 	XLaunchXBE(dev);   /* returns only if it failed */
+	logline("  that failed: ", dos);
 }
 
 static void read_cfg(char *tbox, char *backup, int n) {
@@ -184,6 +201,7 @@ int main(void) {
 	char pending[310];
 	snprintf(pending, sizeof(pending), "%s.new", tbox);
 	if (exists(pending) && !xbe_ok(pending)) {
+		logline("update thrown away, ", why);
 		/* a cut-off upload: keep the TBox that works and throw this away */
 		SetFileAttributesA(pending, FILE_ATTRIBUTE_NORMAL);
 		DeleteFileA(pending);
@@ -199,8 +217,18 @@ int main(void) {
 	}
 	/* TBox straight away, unless it's missing or has failed to start three times
 	   in a row (it already retries in a safer video mode, then without the GPU) */
-	if (xbe_ok(tbox) && failed_starts(tbox) < 3) start(tbox);
-	if (xbe_ok(backup)) start(backup);
+	char n[32];
+	bool tbox_ok = xbe_ok(tbox);
+	logline("TBox: ", tbox);
+	logline("  ", why);
+	int fails = failed_starts(tbox);
+	snprintf(n, sizeof(n), "%d", fails);
+	logline("  failed starts in a row: ", n);
+	if (tbox_ok && fails < 3) start(tbox);
+	bool backup_ok = xbe_ok(backup);
+	logline("Backup: ", backup);
+	logline("  ", why);
+	if (backup_ok) start(backup);
 	/* last resort: the old dashboard file, if it was kept next to this one */
 	if (xbe_ok("C:\\evoxdash_unleashx.xbe")) start("C:\\evoxdash_unleashx.xbe");
 
