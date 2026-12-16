@@ -15,7 +15,7 @@
 #include "ui.h"
 #include "ftp.h"
 
-#define VERSION "0.4"
+#define VERSION "0.5"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -34,6 +34,7 @@ static int sel;
 static float pos;             /* animated selection position */
 enum { VIEW_CAROUSEL, VIEW_GRID, VIEW_LIST, VIEW_COUNT };
 static int view = VIEW_CAROUSEL;
+static int video_res = RES_AUTO;
 static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 #define MAX_PATHS 32
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
@@ -84,6 +85,7 @@ static void save_state(void) {
 	if (!f) return;
 	if (n_games && sel < n_games) fprintf(f, "last=%s\n", games[sel].xbe);
 	fprintf(f, "view=%d\n", view);
+	fprintf(f, "video=%d\n", video_res);
 	fprintf(f, "led=%d,%d,%d\n", led_pattern, led_c1, led_c2);
 	fclose(f);
 }
@@ -96,6 +98,7 @@ static void load_state(void) {
 			line[strcspn(line, "\r\n")] = 0;
 			if (!strncmp(line, "last=", 5)) snprintf(last_xbe, sizeof(last_xbe), "%s", line + 5);
 			else if (!strncmp(line, "view=", 5)) { view = atoi(line + 5); if (view < 0 || view >= VIEW_COUNT) view = 0; }
+			else if (!strncmp(line, "video=", 6)) { video_res = atoi(line + 6); if (video_res < 0 || video_res >= RES_COUNT) video_res = 0; }
 			else if (!strncmp(line, "led=", 4)) {
 				sscanf(line + 4, "%d,%d,%d", &led_pattern, &led_c1, &led_c2);
 				if (led_pattern < 0 || led_pattern >= LED_PATTERNS) led_pattern = 0;
@@ -408,7 +411,7 @@ static void draw_carousel(void) {
 	draw_title_block(388);
 }
 
-#define GRID_COLS 5
+static int GRID_COLS = 5;
 #define GRID_W 102
 #define GRID_H 145
 #define GRID_GX 16
@@ -443,7 +446,7 @@ static void draw_grid(void) {
 static float list_scroll;
 
 static void draw_list(void) {
-	float x = 36, y0 = 62, rh = 26, w = 330;
+	float x = 36 + OX, y0 = 62, rh = 26, w = 330;
 	int rows = 13;
 	float target = sel - rows / 2;
 	if (target > n_games - rows) target = n_games - rows;
@@ -459,7 +462,7 @@ static void draw_list(void) {
 		text_draw_fit(x + 6, y + 4, games[i].title, 16, i == sel ? C_TEXT : C_TEXT_DIM, ALIGN_LEFT, w - 14);
 	}
 	SDL_RenderSetClipRect(R, NULL);
-	draw_cover(sel, 492, 205, 0.95f, 255, 255, true);
+	draw_cover(sel, 492 + OX, 205, 0.95f, 255, 255, true);
 	draw_title_block(398);
 }
 
@@ -485,9 +488,9 @@ static void draw_prompt(void) {
 	float e = 1 - (1 - prompt_t) * (1 - prompt_t);
 	gfx_rect(0, 0, SCREEN_W, SCREEN_H, (0x060A08 << 8) | (unsigned)(0xD8 * e));
 	float bob = sinf(anim * 0.05f) * 5;
-	draw_cover(sel, 170, 222 + bob, 1.12f, 255, (unsigned char)(255 * e), false);
+	draw_cover(sel, 170 + OX, 222 + bob, 1.12f, 255, (unsigned char)(255 * e), false);
 
-	float tx = 320, tw = SCREEN_W - tx - 34, ty = 92 + (1 - e) * 16;
+	float tx = 320 + OX, tw = 640 - 320 - 34, ty = 92 + (1 - e) * 16;
 	static int size = 26, size_for = -1;
 	if (size_for != sel) {
 		size_for = sel;
@@ -612,6 +615,30 @@ static void act_ftp(int v) {
 	menu_text(m, "/C, /E, /F ... are your drives", "Each drive shows as a folder at the top level.");
 }
 
+/* starts TBox again, to switch video mode */
+static void act_restart_tbox(int v) {
+	(void)v;
+	save_state();
+	char self[300];
+	int n = XeImageFileName->Length < sizeof(self) - 1 ? XeImageFileName->Length : sizeof(self) - 1;
+	memcpy(self, XeImageFileName->Buffer, n);
+	self[n] = 0;
+	XLaunchXBE(self);
+}
+
+static char video_line[64];
+static void video_changed(int v) { (void)v; save_state(); }
+
+static void act_video(int v) {
+	(void)v;
+	Menu *m = menu_push("Video");
+	menu_enum(m, "Resolution", &video_res, RES_NAMES, RES_COUNT, video_changed,
+	          "720p and 1080i need them turned on in your Xbox's video settings and an HD AV cable.");
+	snprintf(video_line, sizeof(video_line), "Showing now: %s", gfx_mode_name());
+	menu_text(m, video_line, "Widescreen comes from your Xbox's video settings; 720p and 1080i are always widescreen.");
+	menu_action(m, "Restart TBox to switch", act_restart_tbox, 0, NULL);
+}
+
 static void act_light(int v) {
 	(void)v;
 	Menu *m = menu_push("Power light");
@@ -634,6 +661,7 @@ static void open_main_menu(void) {
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
 	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
 	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
+	menu_action(m, "Video", act_video, 0, "Resolution: 480, 720p or 1080i.");
 	menu_action(m, "FTP", act_ftp, 0, "Copy games and files from your PC over the network.");
 	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
 	menu_action(m, "Credits", act_credits, 0, NULL);
@@ -798,11 +826,12 @@ static void scan(void) {
 /* ---- main ---- */
 
 int main(void) {
-	if (!gfx_init()) { XReboot(); return 1; }
+	load_state();
+	if (!gfx_init(video_res)) { XReboot(); return 1; }
+	if (SCREEN_W > 640) GRID_COLS = 7;
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();
 	drives_mount();
-	load_state();
 	if (led_pattern != LED_DEFAULT) led_apply();
 	if (ftp_on) ftp_begin();
 
@@ -874,7 +903,7 @@ int main(void) {
 		gfx_background();
 		if (!n_games) {
 			text_draw(SCREEN_W / 2, 190, "No games found", 26, C_TEXT, ALIGN_CENTER);
-			text_draw_wrapped(120, 232, "TBox looks in the Games folder on each drive (E:\\Games, F:\\Games, G:\\Games...). Each game needs its own folder with a default.xbe inside.", 16, C_TEXT_DIM, 400, 4);
+			text_draw_wrapped(120 + OX, 232, "TBox looks in the Games folder on each drive (E:\\Games, F:\\Games, G:\\Games...). Each game needs its own folder with a default.xbe inside.", 16, C_TEXT_DIM, 400, 4);
 		} else if (view == VIEW_GRID) draw_grid();
 		else if (view == VIEW_LIST) draw_list();
 		else draw_carousel();

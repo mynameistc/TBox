@@ -8,6 +8,10 @@ A cover-art game launcher for the original Xbox, in the style of TCube and TStat
 2. FTP the `TBox` folder to your Xbox, for example to `E:\Apps\TBox`.
 3. Start `default.xbe` in that folder from your dashboard.
 
+## Video
+
+TBox uses the best mode your Xbox's video settings allow: 1080i, then 720p, then 480p/480i. 720p and 1080i are drawn widescreen; at 480 lines TBox follows the Xbox's widescreen setting. Pick a mode yourself in **Menu → Video**, then choose **Restart TBox to switch**.
+
 ## FTP
 
 TBox runs an FTP server while it's open, using the network settings saved on your Xbox (or DHCP if there are none). The address shows at the top of the screen and in **Menu → FTP**.
@@ -45,7 +49,7 @@ For each game, TBox uses the first of these it finds:
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Game folders, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+The menu has the view, Game folders, Video, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
 
 ## Building
 

@@ -131,7 +131,7 @@ void button_box(float x, float y, float w, unsigned btn, const char *label, rgba
 static Menu stack[STACK];
 static int depth;
 
-#define PX 90
+#define PX ((SCREEN_W - PW) / 2)
 #define PY 60
 #define PW 460
 #define PH 360

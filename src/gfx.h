@@ -2,8 +2,14 @@
 #include <SDL.h>
 #include <stdbool.h>
 
-#define SCREEN_W 640
+/* TBox draws on a 480-line canvas: 640 wide, or 854 for widescreen. It's
+ * scaled to whatever the TV gets: 480i/p, 720p or 1080i. */
+extern int SCREEN_W;
 #define SCREEN_H 480
+#define OX ((SCREEN_W - 640) / 2)   /* shifts 4:3 layouts to the middle */
+
+enum { RES_AUTO, RES_480, RES_720P, RES_1080I, RES_COUNT };
+extern const char *const RES_NAMES[];
 
 typedef unsigned int rgba;   /* 0xRRGGBBAA */
 
@@ -13,7 +19,8 @@ typedef unsigned int rgba;   /* 0xRRGGBBAA */
 
 extern SDL_Renderer *R;
 
-bool gfx_init(void);
+bool gfx_init(int res);
+const char *gfx_mode_name(void);   /* "1080i", "720p", "480p" ... */
 void gfx_present(void);
 void gfx_clear(void);
 

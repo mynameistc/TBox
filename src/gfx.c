@@ -4,26 +4,58 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
 
 extern unsigned char font_ttf[];
 extern unsigned int font_ttf_len;
 
 SDL_Renderer *R;
-static SDL_Window *W;
+int SCREEN_W = 640;
+const char *const RES_NAMES[] = { "Automatic (best your Xbox allows)", "480i / 480p", "720p", "1080i" };
+static SDL_Surface *canvas;
 static SDL_Texture *bg_tex;
+static int out_w, out_h;
+static int *xmap, *ymap;
+static Uint32 *row_buf;
+static char mode_name[16];
 
 #define CR(c) ((c) >> 24 & 0xFF)
 #define CG(c) ((c) >> 16 & 0xFF)
 #define CB(c) ((c) >> 8 & 0xFF)
 #define CA(c) ((c) & 0xFF)
 
-bool gfx_init(void) {
-	XVideoSetMode(SCREEN_W, SCREEN_H, 32, REFRESH_DEFAULT);
+const char *gfx_mode_name(void) { return mode_name; }
+
+bool gfx_init(int res) {
+	/* the modes to try, best first; the Xbox only offers the ones its video
+	   settings (and AV cable) allow */
+	static const int modes[][2] = { { 1920, 1080 }, { 1280, 720 }, { 640, 480 } };
+	int first = res == RES_1080I ? 0 : res == RES_720P ? 1 : res == RES_480 ? 2 : 0;
+	bool set = false;
+	for (int i = first; i < 3 && !set; i++) set = XVideoSetMode(modes[i][0], modes[i][1], 32, REFRESH_DEFAULT);
+	if (!set) XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+	VIDEO_MODE vm = XVideoGetMode();
+	out_w = vm.width;
+	out_h = vm.height;
+	DWORD enc = XVideoGetEncoderSettings();
+	bool hd = out_h >= 720, wide = hd || (enc & VIDEO_WIDESCREEN);
+	SCREEN_W = wide ? 854 : 640;
+	if (out_h == 1080) snprintf(mode_name, sizeof(mode_name), "1080i");
+	else if (out_h == 720) snprintf(mode_name, sizeof(mode_name), "720p");
+	else snprintf(mode_name, sizeof(mode_name), "%s%s", (enc & VIDEO_MODE_480P) ? "480p" : "480i", wide ? " wide" : "");
+
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) < 0) return false;
-	W = SDL_CreateWindow("TBox", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, SCREEN_W, SCREEN_H, SDL_WINDOW_SHOWN);
-	if (!W) return false;
-	R = SDL_CreateRenderer(W, -1, 0);
+	canvas = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!canvas) return false;
+	R = SDL_CreateSoftwareRenderer(canvas);
 	if (!R) return false;
+	/* nearest-neighbour maps from the TV's pixels back to the canvas */
+	xmap = malloc(out_w * sizeof(int));
+	ymap = malloc(out_h * sizeof(int));
+	row_buf = malloc(out_w * 4);
+	if (!xmap || !ymap || !row_buf) return false;
+	for (int x = 0; x < out_w; x++) xmap[x] = x * SCREEN_W / out_w;
+	for (int y = 0; y < out_h; y++) ymap[y] = y * SCREEN_H / out_h;
 	if (TTF_Init() < 0) return false;
 	return true;
 }
@@ -34,8 +66,29 @@ void gfx_clear(void) {
 }
 
 void gfx_present(void) {
-	XVideoWaitForVBlank();
 	SDL_RenderPresent(R);
+	XVideoWaitForVBlank();
+	Uint8 *fb = (Uint8 *)XVideoGetFB();
+	const Uint8 *src = canvas->pixels;
+	int spitch = canvas->pitch, dpitch = out_w * 4;
+	if (out_w == SCREEN_W && out_h == SCREEN_H) {
+		for (int y = 0; y < out_h; y++) memcpy(fb + y * dpitch, src + y * spitch, out_w * 4);
+	} else {
+		/* each canvas row is scaled once into a normal buffer, then copied to
+		   every TV row it covers (reading back the framebuffer is slow) */
+		int last = -1;
+		for (int y = 0; y < out_h; y++) {
+			int sy = ymap[y];
+			if (sy != last) {
+				const Uint32 *s = (const Uint32 *)(src + sy * spitch);
+				if (out_w == SCREEN_W) memcpy(row_buf, s, out_w * 4);
+				else for (int x = 0; x < out_w; x++) row_buf[x] = s[xmap[x]];
+				last = sy;
+			}
+			memcpy(fb + y * dpitch, row_buf, out_w * 4);
+		}
+	}
+	XVideoFlushFB();
 }
 
 SDL_Texture *gfx_texture(SDL_Surface *s) {
