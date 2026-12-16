@@ -15,8 +15,11 @@
 #include "ui.h"
 #include "ftp.h"
 #include "artdl.h"
+#include "dialogs.h"
+#include "files.h"
+#include "xsys.h"
 
-#define VERSION "0.15"
+#define VERSION "0.16"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -37,6 +40,7 @@ static float pos;             /* animated selection position */
 enum { VIEW_CAROUSEL, VIEW_GRID, VIEW_LIST, VIEW_COUNT };
 static int view = VIEW_CAROUSEL;
 static int video_res = RES_AUTO;
+static int fan_setting;   /* 0 = automatic, then 20% .. 100% in steps of 10 */
 static int pos_x = 20, pos_y = 20;   /* screen position: index into POS_NAMES, 20 = centred */
 static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 #define MAX_PATHS 32
@@ -79,10 +83,18 @@ static void led_apply(void) {
 }
 
 static void save_state(void);
-static void led_changed(int v) { (void)v; led_apply(); save_state(); }
+static void act_light(int v);
+static void led_changed(int v) {
+	(void)v;
+	led_apply();
+	save_state();
+	/* show only the colours this pattern uses */
+	Menu *m = menu_top();
+	if (m && !strcmp(m->title, "Power light")) { int keep = m->sel; menu_pop(); act_light(0); if (keep < menu_top()->n) menu_top()->sel = keep; }
+}
 static unsigned anim;
 
-enum { MODE_BROWSE, MODE_PROMPT, MODE_MENU, MODE_MESSAGE, MODE_CREDITS };
+enum { MODE_BROWSE, MODE_PROMPT, MODE_MENU, MODE_MESSAGE, MODE_CREDITS, MODE_FILES };
 static int mode = MODE_BROWSE;
 static float prompt_t;
 static char message[400];
@@ -93,6 +105,7 @@ static void save_state(void) {
 	if (n_games && sel < n_games) fprintf(f, "last=%s\n", games[sel].xbe);
 	fprintf(f, "view=%d\n", view);
 	fprintf(f, "video=%d\n", video_res);
+	fprintf(f, "fan=%d\n", fan_setting);
 	fprintf(f, "position=%d,%d\n", pos_x - 20, pos_y - 20);
 	fprintf(f, "led=%d,%d,%d\n", led_pattern, led_c1, led_c2);
 	fclose(f);
@@ -114,6 +127,7 @@ static void load_state(void) {
 				pos_x = x + 20;
 				pos_y = y + 20;
 			}
+			else if (!strncmp(line, "fan=", 4)) { fan_setting = atoi(line + 4); if (fan_setting < 0 || fan_setting > 9) fan_setting = 0; }
 			else if (!strncmp(line, "video=", 6)) { video_res = atoi(line + 6); if (video_res < 0 || video_res >= RES_COUNT) video_res = 0; }
 			else if (!strncmp(line, "led=", 4)) {
 				sscanf(line + 4, "%d,%d,%d", &led_pattern, &led_c1, &led_c2);
@@ -155,7 +169,8 @@ static void save_paths(void) {
 		char line[400];
 		if (keep)
 			while (fgets(line, sizeof(line), f)) {
-				if (!strncmp(line, "path=", 5) || !strncmp(line, "ftp=", 4) || !strncmp(line, "boxart=", 7)) continue;
+				if (!strncmp(line, "path=", 5) || !strncmp(line, "ftp=", 4) || !strncmp(line, "boxart=", 7) ||
+				    !strncmp(line, "ftp_user=", 9) || !strncmp(line, "ftp_pass=", 9)) continue;
 				size_t l = strlen(line);
 				if (kn + l <= (size_t)sz) { memcpy(keep + kn, line, l); kn += l; }
 			}
@@ -170,6 +185,7 @@ static void save_paths(void) {
 		for (int i = 0; i < n_paths; i++) fprintf(f, "path=%s\n", paths[i]);
 		fprintf(f, "ftp=%d\n", ftp_on);
 		fprintf(f, "boxart=%d\n", auto_art);
+		fprintf(f, "ftp_user=%s\nftp_pass=%s\n", ftp_user, ftp_pass);
 		fclose(f);
 	}
 	free(keep);
@@ -505,7 +521,10 @@ static void draw_hints(void) {
 		hint(x, y, BTN_B, "Back");
 		return;
 	}
+	if (confirm_active()) { confirm_hints(x, y); return; }
+	if (osk_active()) { osk_hints(x, y); return; }
 	if (mode == MODE_MENU) { menu_hints(x, y); return; }
+	if (mode == MODE_FILES) { files_hints(x, y); return; }
 	if (mode == MODE_MESSAGE || mode == MODE_CREDITS) { hint(x, y, BTN_B, "Close"); return; }
 	if (!n_games) { hint(x, y, BTN_START, "Menu"); return; }
 	x = hint(x, y, BTN_A, "Select");
@@ -558,18 +577,17 @@ static void draw_message(void) {
 
 static const char *const CREDITS[] = {
 	"#TBox " VERSION,
-	"A cover-art game launcher for the original Xbox.",
+	"A game launcher and dashboard for the original Xbox.",
 	"",
-	"#Built with",
-	"nxdk, the open-source Xbox development kit (XboxDev contributors)",
-	"SDL2, SDL2_image and SDL2_ttf (Sam Lantinga and contributors, zlib licence)",
+	"#Made with",
+	"nxdk, the open-source Xbox development kit, and pbkit",
+	"SDL2, SDL2_image and SDL2_ttf (zlib licence)",
 	"FreeType, libpng, libjpeg-turbo and zlib",
-	"Liberation Sans font (SIL Open Font License 1.1)",
 	"mbedTLS (Apache License 2.0)",
+	"Liberation Sans font (SIL Open Font License 1.1)",
 	"",
-	"#Art",
-	"Your own files first, then covers from the xemu project's xdb database",
-	"(collected from MobyGames), then the title image inside each game.",
+	"#Box art",
+	"From the xemu project's game database, which collected it from MobyGames.",
 };
 
 static void draw_credits(void) {
@@ -618,12 +636,20 @@ static char first_letter(int i) {
 	return (c >= 'A' && c <= 'Z') ? c : '#';
 }
 
-/* main menu */
+/* ---- menus ---- */
+
+static int back_mode = MODE_BROWSE;   /* where a menu or message returns to */
+
+static void show_message(const char *text) {
+	snprintf(message, sizeof(message), "%s", text);
+	menu_close_all();
+	mode = MODE_MESSAGE;
+}
+
 static void act_view(int v) { (void)v; save_state(); }
 static void act_apps(int v);
 static void act_credits(int v) { (void)v; menu_close_all(); mode = MODE_CREDITS; }
 
-static char ftp_line[96], ftp_hint[160];
 /* the network always starts (box art needs it); the FTP server only if it's on */
 static bool net_started;
 static void net_begin(void) {
@@ -631,25 +657,41 @@ static void net_begin(void) {
 	net_started = true;
 	ftp_start(ftp_user, ftp_pass, ftp_on);
 }
+
+/* ---- settings: FTP ---- */
+
+static void act_ftp(int v);
+static void reopen(void (*fn)(int)) { menu_pop(); fn(0); }
+
 static void ftp_changed(int v) {
 	(void)v;
 	save_paths();
-	if (ftp_on) ftp_listen();
+	if (ftp_on) ftp_listen(); else ftp_stop();
 }
+
+static void ftp_login_done(const char *text, int which) {
+	if (!*text) return;
+	snprintf(which ? ftp_pass : ftp_user, sizeof(ftp_user), "%s", text);
+	ftp_set_login(ftp_user, ftp_pass);
+	save_paths();
+	reopen(act_ftp);
+}
+
+static void act_ftp_user(int v) { (void)v; osk_open("FTP user name", ftp_user, 32, false, ftp_login_done, 0); }
+static void act_ftp_pass(int v) { (void)v; osk_open("FTP password", ftp_pass, 32, false, ftp_login_done, 1); }
 
 static void act_ftp(int v) {
 	(void)v;
 	Menu *m = menu_push("FTP");
-	menu_toggle(m, "FTP server", &ftp_on, ftp_changed, "Turning it off takes effect the next time TBox starts.");
-	snprintf(ftp_line, sizeof(ftp_line), "Address: %s", ftp_status());
-	snprintf(ftp_hint, sizeof(ftp_hint), "Connect from your PC with FileZilla or WinSCP to %s, port 21.", ftp_status());
-	menu_text(m, ftp_line, ftp_hint);
-	snprintf(ftp_line + 48, 48, "User %s, password %s", ftp_user, ftp_pass);
-	menu_text(m, ftp_line + 48, "Change these with ftp_user= and ftp_pass= lines in tbox.cfg.");
-	menu_text(m, "/C, /E, /F ... are your drives", "Each drive shows as a folder at the top level.");
+	menu_toggle(m, "FTP server", &ftp_on, ftp_changed, "Lets you copy files between your PC and the Xbox.");
+	menu_info(m, "Address", ftp_ready() ? ftp_status() : "Not connected", "Connect to this address on port 21, with FileZilla or WinSCP.");
+	menu_action(m, "User name", act_ftp_user, 0, NULL);
+	menu_value(m, ftp_user);
+	menu_action(m, "Password", act_ftp_pass, 0, NULL);
+	menu_value(m, ftp_pass);
 }
 
-/* starts TBox again, to switch video mode */
+/* starts TBox again, to switch video mode or network settings */
 static void act_restart_tbox(int v) {
 	(void)v;
 	save_state();
@@ -661,7 +703,8 @@ static void act_restart_tbox(int v) {
 	XLaunchXBE(self);
 }
 
-static char video_line[64];
+/* ---- settings: TBox's picture ---- */
+
 static void video_changed(int v) { (void)v; save_state(); }
 
 /* -40 .. +40 in steps of 2 */
@@ -675,23 +718,265 @@ static void position_changed(int v) {
 
 static void act_video(int v) {
 	(void)v;
-	Menu *m = menu_push("Video");
+	Menu *m = menu_push("TBox picture");
 	menu_enum(m, "Resolution", &video_res, RES_NAMES, RES_COUNT, video_changed,
-	          "720p and 1080i need them turned on in your Xbox's video settings and an HD AV cable.");
-	snprintf(video_line, sizeof(video_line), "Showing now: %s", gfx_mode_name());
-	menu_text(m, video_line, "Widescreen comes from your Xbox's video settings; 720p and 1080i are always widescreen.");
-	menu_action(m, "Restart TBox to switch", act_restart_tbox, 0, NULL);
+	          "Takes effect when TBox restarts. 720p and 1080i must be turned on under Xbox video output.");
+	menu_info(m, "Now showing", gfx_mode_name(), NULL);
+	menu_action(m, "Restart TBox", act_restart_tbox, 0, "Restarts TBox with the resolution above.");
 	if (gfx_fast()) {
 		if (!POS_NAMES[0])
 			for (int i = 0; i < 41; i++) {
 				int d = (i - 20) * 2;
-				snprintf(pos_text[i], sizeof(pos_text[i]), d ? "%+d" : "Centre", d);
+				snprintf(pos_text[i], sizeof(pos_text[i]), d ? "%+d" : "Centred", d);
 				POS_NAMES[i] = pos_text[i];
 			}
-		menu_header(m, "Picture position");
-		menu_enum(m, "Left / right", &pos_x, POS_NAMES, 41, position_changed, "Moves the whole picture, if your TV or scaler cuts off one side.");
-		menu_enum(m, "Up / down", &pos_y, POS_NAMES, 41, position_changed, "Moves the whole picture up or down.");
+		menu_header(m, "Position");
+		menu_enum(m, "Left / right", &pos_x, POS_NAMES, 41, position_changed, "Moves the picture, in case your TV or scaler cuts off an edge.");
+		menu_enum(m, "Up / down", &pos_y, POS_NAMES, 41, position_changed, NULL);
 	}
+}
+
+/* ---- settings: the Xbox's own (video output, audio, language, clock) ---- */
+
+static XSettings xs;
+static int xs_480, xs_720, xs_1080, xs_screen, xs_audio, xs_dolby, xs_dts, xs_lang, xs_tz, xs_dst;
+static const char *const SCREEN_NAMES[] = { "Normal (4:3)", "Widescreen", "Letterbox" };
+static const char *const AUDIO_NAMES[] = { "Stereo", "Mono", "Surround" };
+static const char *const LANG_NAMES[] = { "English", "Japanese", "German", "French", "Spanish", "Italian", "Korean", "Chinese", "Portuguese" };
+
+static void xs_load(void) {
+	xsys_get_settings(&xs);
+	xs_480 = !!(xs.hd_modes & XV_480P);
+	xs_720 = !!(xs.hd_modes & XV_720P);
+	xs_1080 = !!(xs.hd_modes & XV_1080I);
+	xs_screen = xs.screen;
+	xs_audio = xs.audio;
+	xs_dolby = xs.dolby;
+	xs_dts = xs.dts;
+	xs_lang = xs.language >= 1 && xs.language <= 9 ? xs.language - 1 : 0;
+	xs_tz = xs.tz >= 0 ? xs.tz : 6;
+	xs_dst = xs.dst;
+}
+
+static void saved_or_say(bool ok) { if (!ok) show_message("Couldn't save that setting."); }
+static void xs_video_changed(int v) { (void)v; saved_or_say(xsys_set_video((xs_480 ? XV_480P : 0) | (xs_720 ? XV_720P : 0) | (xs_1080 ? XV_1080I : 0), xs_screen)); }
+static void xs_audio_changed(int v) { (void)v; saved_or_say(xsys_set_audio(xs_audio, xs_dolby, xs_dts)); }
+static void xs_lang_changed(int v) { (void)v; saved_or_say(xsys_set_language(xs_lang + 1)); }
+static void xs_tz_changed(int v) { (void)v; saved_or_say(xsys_set_time_zone(xs_tz, xs_dst)); }
+
+static void act_xvideo(int v) {
+	(void)v;
+	xs_load();
+	Menu *m = menu_push("Xbox video output");
+	menu_toggle(m, "480p", &xs_480, xs_video_changed, "Lets games (and TBox) use 480p. Needs a component or HD cable.");
+	menu_toggle(m, "720p", &xs_720, xs_video_changed, "Lets games that support it run in 720p.");
+	menu_toggle(m, "1080i", &xs_1080, xs_video_changed, "Lets games that support it run in 1080i.");
+	menu_enum(m, "Screen", &xs_screen, SCREEN_NAMES, 3, xs_video_changed, "Widescreen tells games your TV is 16:9.");
+}
+
+static void act_audio(int v) {
+	(void)v;
+	xs_load();
+	Menu *m = menu_push("Audio");
+	menu_enum(m, "Output", &xs_audio, AUDIO_NAMES, 3, xs_audio_changed, NULL);
+	menu_toggle(m, "Dolby Digital", &xs_dolby, xs_audio_changed, "For a receiver connected by optical cable.");
+	menu_toggle(m, "DTS", &xs_dts, xs_audio_changed, "For a receiver connected by optical cable.");
+}
+
+static void act_language(int v) {
+	(void)v;
+	xs_load();
+	Menu *m = menu_push("Language");
+	menu_enum(m, "Language", &xs_lang, LANG_NAMES, 9, xs_lang_changed, "The language games use, where they offer it.");
+}
+
+/* the clock, edited as separate fields then saved together */
+static int ck_year, ck_month, ck_day, ck_hour, ck_min;
+static char ck_text[5][60][8];
+static const char *CK_NAMES[5][60];
+static const char *const MONTH_NAMES[] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+#define CK_FIRST_YEAR 2024
+
+static void act_clock_save(int v) {
+	(void)v;
+	if (xsys_set_clock(CK_FIRST_YEAR + ck_year, ck_month + 1, ck_day + 1, ck_hour, ck_min)) {
+		menu_pop();
+	} else show_message("Couldn't set the clock.");
+}
+
+static void act_clock(int v) {
+	(void)v;
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	ck_year = t.wYear - CK_FIRST_YEAR;
+	if (ck_year < 0 || ck_year > 30) ck_year = 0;
+	ck_month = t.wMonth - 1;
+	ck_day = t.wDay - 1;
+	ck_hour = t.wHour;
+	ck_min = t.wMinute;
+	if (!CK_NAMES[0][0]) {
+		for (int i = 0; i < 31; i++) { snprintf(ck_text[0][i], 8, "%d", CK_FIRST_YEAR + i); CK_NAMES[0][i] = ck_text[0][i]; }
+		for (int i = 0; i < 31; i++) { snprintf(ck_text[2][i], 8, "%d", i + 1); CK_NAMES[2][i] = ck_text[2][i]; }
+		for (int i = 0; i < 24; i++) { int h = i % 12; snprintf(ck_text[3][i], 8, "%d %s", h ? h : 12, i < 12 ? "AM" : "PM"); CK_NAMES[3][i] = ck_text[3][i]; }
+		for (int i = 0; i < 60; i++) { snprintf(ck_text[4][i], 8, "%02d", i); CK_NAMES[4][i] = ck_text[4][i]; }
+	}
+	Menu *m = menu_push("Set the clock");
+	menu_enum(m, "Year", &ck_year, CK_NAMES[0], 31, NULL, NULL);
+	menu_enum(m, "Month", &ck_month, MONTH_NAMES, 12, NULL, NULL);
+	menu_enum(m, "Day", &ck_day, CK_NAMES[2], 31, NULL, NULL);
+	menu_enum(m, "Hour", &ck_hour, CK_NAMES[3], 24, NULL, NULL);
+	menu_enum(m, "Minute", &ck_min, CK_NAMES[4], 60, NULL, NULL);
+	menu_action(m, "Save", act_clock_save, 0, "Sets the Xbox's clock to the time above, in your time zone.");
+}
+
+static void act_datetime(int v) {
+	(void)v;
+	xs_load();
+	Menu *m = menu_push("Date and time");
+	menu_enum(m, "Time zone", &xs_tz, XSYS_ZONE_NAMES, XSYS_ZONE_COUNT, xs_tz_changed, NULL);
+	menu_toggle(m, "Daylight saving time", &xs_dst, xs_tz_changed, "Moves the clock forward an hour in summer, where your time zone does.");
+	menu_action(m, "Set the clock", act_clock, 0, NULL);
+}
+
+/* ---- settings: network ---- */
+
+static XNet net;
+static int net_manual;
+static const char *const NET_MODE_NAMES[] = { "Automatic (DHCP)", "Manual" };
+static void act_network(int v);
+
+static void net_field_done(const char *text, int which) {
+	char *f = which == 0 ? net.ip : which == 1 ? net.mask : which == 2 ? net.gateway : which == 3 ? net.dns1 : net.dns2;
+	snprintf(f, 16, "%s", text);
+	reopen(act_network);
+}
+
+static void act_net_field(int which) {
+	static const char *const titles[] = { "IP address", "Subnet mask", "Gateway", "DNS server", "Second DNS server" };
+	const char *f = which == 0 ? net.ip : which == 1 ? net.mask : which == 2 ? net.gateway : which == 3 ? net.dns1 : net.dns2;
+	osk_open(titles[which], f, 15, true, net_field_done, which);
+}
+
+static void act_net_save(int v) {
+	(void)v;
+	net.manual = net_manual;
+	if (!xsys_set_net(&net)) { show_message("Couldn't save the network settings. Check that each address looks like 192.168.1.20."); return; }
+	confirm_open("Saved. The new network settings are used when TBox restarts. Restart now?", "Restart", act_restart_tbox, 0);
+}
+
+static void net_mode_changed(int v) { (void)v; reopen(act_network); }
+
+static void act_network(int v) {
+	(void)v;
+	static bool loaded;
+	if (!loaded) { xsys_get_net(&net); net_manual = net.manual; loaded = true; }
+	Menu *m = menu_push("Network");
+	menu_info(m, "This Xbox's address", ftp_ready() ? ftp_status() : "Not connected", NULL);
+	menu_enum(m, "Settings", &net_manual, NET_MODE_NAMES, 2, net_mode_changed, "Automatic gets an address from your router. Manual uses the addresses below.");
+	if (net_manual) {
+		menu_action(m, "IP address", act_net_field, 0, NULL);   menu_value(m, net.ip);
+		menu_action(m, "Subnet mask", act_net_field, 1, NULL);  menu_value(m, net.mask);
+		menu_action(m, "Gateway", act_net_field, 2, NULL);      menu_value(m, net.gateway);
+		menu_action(m, "DNS server", act_net_field, 3, NULL);   menu_value(m, net.dns1);
+		menu_action(m, "Second DNS server", act_net_field, 4, NULL); menu_value(m, net.dns2);
+	}
+	menu_action(m, "Save", act_net_save, 0, "Saved to the Xbox, the same place its own dashboard keeps them.");
+}
+
+/* ---- settings: fan ---- */
+
+static const char *const FAN_NAMES[] = { "Automatic", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+static int fan_percent(void) { return fan_setting ? 10 + fan_setting * 10 : 0; }
+static void fan_changed(int v) { (void)v; xsys_set_fan(fan_percent()); save_state(); }
+
+static void act_fan(int v) {
+	(void)v;
+	Menu *m = menu_push("Fan");
+	menu_enum(m, "Fan speed", &fan_setting, FAN_NAMES, 10, fan_changed,
+	          "Automatic lets the Xbox decide. A fixed speed stays on in games too, until the Xbox turns off; low speeds can let it overheat.");
+}
+
+/* ---- system info ---- */
+
+static void act_info(int v);
+static void act_info(int v) {
+	(void)v;
+	static XSysInfo si;
+	static bool have;
+	if (!have) { xsys_read(&si, false); have = true; }
+	else xsys_read(&si, true);
+	char b[64];
+	Menu *m = menu_push("System info");
+	menu_header(m, "Temperature");
+	if (si.cpu_temp >= 0) { snprintf(b, sizeof(b), "%d\xC2\xB0""C  /  %d\xC2\xB0""F", si.cpu_temp, si.cpu_temp * 9 / 5 + 32); menu_info(m, "Processor", b, NULL); }
+	else menu_info(m, "Processor", "Not available", NULL);
+	if (si.board_temp >= 0) { snprintf(b, sizeof(b), "%d\xC2\xB0""C  /  %d\xC2\xB0""F", si.board_temp, si.board_temp * 9 / 5 + 32); menu_info(m, "Motherboard", b, NULL); }
+	if (si.fan >= 0) { snprintf(b, sizeof(b), "%d%%%s", si.fan, fan_setting ? "" : " (automatic)"); menu_info(m, "Fan", b, NULL); }
+	menu_header(m, "Console");
+	menu_info(m, "Xbox version", si.hw, NULL);
+	menu_info(m, "Kernel", si.kernel, NULL);
+	menu_info(m, "Serial number", si.serial, NULL);
+	menu_info(m, "Game region", si.region, NULL);
+	menu_info(m, "TV standard", si.tv, NULL);
+	menu_info(m, "DVD region", si.dvd_region, NULL);
+	menu_info(m, "AV cable", si.av_pack, NULL);
+	menu_header(m, "Network");
+	menu_info(m, "IP address", ftp_ready() ? ftp_status() : "Not connected", NULL);
+	menu_info(m, "MAC address", si.mac, NULL);
+	menu_header(m, "Drives");
+	char letters[16];
+	int n = drives_list(letters);
+	for (int i = -1; i < n; i++) {
+		char root[4] = { i < 0 ? 'C' : letters[i], ':', '\\', 0 };
+		ULARGE_INTEGER avail, total, freeb;
+		if (!GetDiskFreeSpaceExA(root, &avail, &total, &freeb)) continue;
+		char l[8] = { root[0], ':', 0 };
+		snprintf(b, sizeof(b), "%.1f GB free of %.1f GB", freeb.QuadPart / 1073741824.0, total.QuadPart / 1073741824.0);
+		menu_info(m, l, b, NULL);
+	}
+	menu_header(m, "TBox");
+	menu_info(m, "Version", VERSION, NULL);
+	menu_info(m, "Picture", gfx_mode_name(), NULL);
+}
+
+/* refreshes the temperatures while System info is open */
+static void info_tick(void) {
+	Menu *m = menu_top();
+	if (mode != MODE_MENU || !m || strcmp(m->title, "System info") || anim % 60) return;
+	float sc = m->scroll;
+	int keep = m->sel;
+	menu_pop();
+	act_info(0);
+	menu_top()->scroll = sc;
+	if (keep < menu_top()->n) menu_top()->sel = keep;
+}
+
+/* ---- the rest ---- */
+
+static void act_light(int v);
+static void act_art(int v);
+static void act_folders(int v);
+static void act_rescan(int v);
+static void act_files(int v);
+
+static void act_settings(int v) {
+	(void)v;
+	Menu *m = menu_push("Settings");
+	menu_header(m, "Games");
+	menu_action(m, "Game folders", act_folders, 0, "Where TBox looks for games.");
+	menu_action(m, "Box art", act_art, 0, "Downloads covers for games that don't have one.");
+	menu_action(m, "Look for games again", act_rescan, 0, NULL);
+	menu_header(m, "Picture and sound");
+	menu_action(m, "TBox picture", act_video, 0, "TBox's resolution and screen position.");
+	menu_action(m, "Xbox video output", act_xvideo, 0, "480p, 720p, 1080i and widescreen, for games.");
+	menu_action(m, "Audio", act_audio, 0, NULL);
+	menu_header(m, "System");
+	menu_action(m, "Date and time", act_datetime, 0, NULL);
+	menu_action(m, "Language", act_language, 0, NULL);
+	menu_action(m, "Network", act_network, 0, NULL);
+	menu_action(m, "FTP", act_ftp, 0, NULL);
+	menu_action(m, "Fan", act_fan, 0, NULL);
+	menu_action(m, "Power light", act_light, 0, NULL);
 }
 
 /* ---- box art ---- */
@@ -730,13 +1015,11 @@ static void art_update(void) {
 
 static void act_art_now(int v) {
 	(void)v;
-	if (!ftp_ready()) { snprintf(message, sizeof(message), "The network isn't connected (%s).", ftp_status()); menu_close_all(); mode = MODE_MESSAGE; return; }
-	if (artdl_busy()) { snprintf(message, sizeof(message), "Box art is already downloading."); menu_close_all(); mode = MODE_MESSAGE; return; }
+	if (!ftp_ready()) { show_message("The Xbox isn't connected to a network."); return; }
+	if (artdl_busy()) { show_message("Box art is already downloading."); return; }
 	art_fetch_missing();
-	snprintf(message, sizeof(message), artdl_busy() ? "Downloading box art. Covers appear as they arrive; you can keep using TBox."
-	                                                : "Every game already has box art, or has no title ID to look up.");
-	menu_close_all();
-	mode = MODE_MESSAGE;
+	show_message(artdl_busy() ? "Downloading box art. Covers show up as they arrive."
+	                          : "Every game already has box art, or the rest can't be looked up.");
 }
 
 static void art_changed(int v) { (void)v; save_paths(); }
@@ -744,25 +1027,23 @@ static void art_changed(int v) { (void)v; save_paths(); }
 static void act_art(int v) {
 	(void)v;
 	Menu *m = menu_push("Box art");
-	menu_toggle(m, "Download missing box art", &auto_art, art_changed,
-	            "When TBox starts, it fetches covers for games that have none, from the xemu project's open Xbox database.");
-	menu_action(m, "Download box art now", act_art_now, 0, "Looks up every game without a cover, by title ID.");
+	menu_toggle(m, "Download automatically", &auto_art, art_changed,
+	            "When TBox starts, it fetches covers for games that don't have one, from the xemu project's game database.");
+	menu_action(m, "Download now", act_art_now, 0, NULL);
 	int d, t, f;
 	artdl_progress(&d, &t, &f);
-	if (artdl_busy()) snprintf(art_line, sizeof(art_line), "Downloading: %d of %d", d, t);
-	else if (t) snprintf(art_line, sizeof(art_line), "Last time: found %d of %d", f, t);
-	else snprintf(art_line, sizeof(art_line), "Covers are saved in TBox's covers folder");
-	menu_text(m, art_line, "Saved as <title ID>.jpg in the covers folder next to TBox. Your own art in a game's folder always comes first.");
+	if (artdl_busy()) { snprintf(art_line, sizeof(art_line), "%d of %d", d, t); menu_info(m, "Downloading", art_line, NULL); }
+	else if (t) { snprintf(art_line, sizeof(art_line), "%d of %d found", f, t); menu_info(m, "Last download", art_line, NULL); }
 }
 
 static void act_light(int v) {
 	(void)v;
 	Menu *m = menu_push("Power light");
 	menu_enum(m, "Pattern", &led_pattern, LED_PATTERN_NAMES, LED_PATTERNS, led_changed,
-	          "The light around the power button. Changes show right away.");
-	menu_enum(m, "Color", &led_c1, LED_COLOR_NAMES, 4, led_changed, "Used by Solid, Flashing and Alternate.");
-	menu_enum(m, "Second color", &led_c2, LED_COLOR_NAMES, 4, led_changed, "Used by Alternate.");
-	menu_text(m, "Kept until the Xbox turns off", "TBox sets it again each time it starts. The eject button has no light of its own.");
+	          "The light around the power button. It goes back to green when the Xbox turns off; TBox sets it again when it starts.");
+	if (led_pattern == LED_SOLID || led_pattern == LED_FLASH || led_pattern == LED_ALTERNATE)
+		menu_enum(m, "Color", &led_c1, LED_COLOR_NAMES, 4, led_changed, NULL);
+	if (led_pattern == LED_ALTERNATE) menu_enum(m, "Second color", &led_c2, LED_COLOR_NAMES, 4, led_changed, NULL);
 }
 /* the dashboard to leave to: when TBox is the one the Xbox boots, "the
    dashboard" would just be TBox again, so it's the backup (UnleashX) */
@@ -781,9 +1062,9 @@ static void act_dashboard(int v) {
 	if (dash_path[0]) snprintf(path, sizeof(path), "%s", dash_path);
 	DWORD a = GetFileAttributesA(path);
 	if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) { menu_close_all(); mode = MODE_BROWSE; launch(path); return; }
-	save_state();
-	gfx_shutdown();
-	XLaunchXBE(NULL);
+	char msg[400];
+	snprintf(msg, sizeof(msg), "No backup dashboard found at %s. Set its path with a dashboard= line in tbox.cfg.", path);
+	show_message(msg);
 }
 static void act_restart(int v) { (void)v; save_state(); gfx_shutdown(); HalReturnToFirmware(HalRebootRoutine); }
 static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
@@ -792,28 +1073,35 @@ static void act_folders(int v);
 static void act_launch_app(int i) { menu_close_all(); mode = MODE_BROWSE; launch(apps[i].xbe); }
 
 static void open_main_menu(void) {
-	Menu *m = menu_push("Menu");
-	menu_enum(m, "View", &view, VIEW_NAMES, VIEW_COUNT, act_view, "How games are shown. Y also switches.");
+	back_mode = MODE_BROWSE;
+	Menu *m = menu_push("TBox");
+	menu_enum(m, "View", &view, VIEW_NAMES, VIEW_COUNT, act_view, NULL);
+	menu_action(m, "File manager", act_files, 0, "Copy, move, rename and delete files on the Xbox.");
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
-	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
-	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
-	menu_action(m, "Box art", act_art, 0, "Download covers for your games.");
-	menu_action(m, "Video", act_video, 0, "Resolution: 480, 720p or 1080i.");
-	menu_action(m, "FTP", act_ftp, 0, "Copy games and files from your PC over the network.");
-	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
-	menu_action(m, "Credits", act_credits, 0, NULL);
+	menu_action(m, "Settings", act_settings, 0, NULL);
+	menu_action(m, "System info", act_info, 0, "Temperatures, fan, drives and console details.");
+	menu_action(m, "About TBox", act_credits, 0, NULL);
 	menu_header(m, "Power");
-	menu_action(m, "Exit to dashboard", act_dashboard, 0, "Opens your backup dashboard (UnleashX) if it's in E:\\Dashboards\\UnleashX, otherwise the one your Xbox boots.");
+	menu_action(m, "Backup dashboard", act_dashboard, 0, "Starts UnleashX (or whichever backup you set up).");
 	menu_action(m, "Restart", act_restart, 0, NULL);
 	menu_action(m, "Turn off", act_off, 0, NULL);
 	mode = MODE_MENU;
+}
+
+
+static void act_files(int v) {
+	(void)v;
+	menu_close_all();
+	files_open();
+	mode = MODE_FILES;
+	back_mode = MODE_FILES;
 }
 
 static void act_apps(int v) {
 	(void)v;
 	if (!apps) n_apps = apps_scan(&apps);
 	Menu *m = menu_push("Apps");
-	if (!n_apps) menu_text(m, "No apps found", "TBox looks in Apps, Applications, Dashboards and Emulators folders on each drive.");
+	if (!n_apps) menu_text(m, "No apps found", "TBox looks in the Apps, Applications, Dashboards and Emulators folders on each drive.");
 	for (int i = 0; i < n_apps && i < MENU_MAX - 1; i++) menu_action(m, apps[i].title, act_launch_app, i, apps[i].dir);
 }
 
@@ -846,25 +1134,21 @@ static void act_remove_folder(int i) {
 
 static void act_folder_options(int i) {
 	Menu *m = menu_push(paths[i]);
-	menu_action(m, "Remove this folder", act_remove_folder, i, "TBox stops looking here. Nothing on the drive is deleted.");
+	menu_action(m, "Remove", act_remove_folder, i, "TBox stops looking here. Nothing is deleted.");
 }
 
 static void act_folders(int v) {
 	(void)v;
 	Menu *m = menu_push(FOLDERS_TITLE);
-	menu_header(m, "Always");
-	menu_text(m, "The Games folder on every drive", "E:\\Games, F:\\Games, G:\\Games and any other drive's Games folder.");
-	menu_header(m, "Added");
-	if (!n_paths) menu_text(m, "None yet", NULL);
-	for (int i = 0; i < n_paths; i++) menu_action(m, paths[i], act_folder_options, i, "Select to remove it.");
-	menu_header(m, "");
-	if (n_paths < MAX_PATHS) menu_action(m, "Add a folder...", act_browse_drives, 0, "Pick a drive, then the folder that holds your games.");
+	menu_text(m, "Games, on every drive", "TBox always looks in E:\\Games, F:\\Games, G:\\Games and so on.");
+	for (int i = 0; i < n_paths; i++) menu_action(m, paths[i], act_folder_options, i, NULL);
+	if (n_paths < MAX_PATHS) menu_action(m, "Add a folder", act_browse_drives, 0, "Pick a drive, then the folder your games are in.");
 }
 
 /* a folder browser: each level is a menu titled with its path */
 static void browse(const char *path) {
 	Menu *m = menu_push(path);
-	menu_action(m, "Add this folder", act_folder_pick, -1, "TBox will look for games in the folders inside it.");
+	menu_action(m, "Use this folder", act_folder_pick, -1, "Each game should be in its own folder inside this one.");
 	menu_header(m, "Folders");
 	char pat[300];
 	snprintf(pat, sizeof(pat), "%s\\*", path);
@@ -968,6 +1252,8 @@ int main(void) {
 	   fixed over FTP */
 	drives_mount();
 	net_begin();
+	files_launch = launch;
+	files_message = show_message;
 	/* if the last start never got its picture up, fall back: first to the
 	   automatic video mode, then to the software renderer */
 	int failed_starts = 0;
@@ -984,6 +1270,7 @@ int main(void) {
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();
 	if (led_pattern != LED_DEFAULT) led_apply();
+	if (fan_setting) xsys_set_fan(10 + fan_setting * 10);
 
 	load_lock = SDL_CreateMutex();
 	load_cond = SDL_CreateCond();
@@ -1003,16 +1290,24 @@ int main(void) {
 		covers_update();
 		art_update();
 
-		switch (mode) {
+		info_tick();
+		if (confirm_active()) confirm_input(&in);
+		else if (osk_active()) osk_input(&in);
+		else switch (mode) {
 		case MODE_MENU:
 			if (!menu_input(&in) && mode == MODE_MENU) {
-				mode = MODE_BROWSE;
+				mode = back_mode;
 				if (folders_changed) { folders_changed = false; scan(); }
 			}
 			break;
 		case MODE_MESSAGE:
 		case MODE_CREDITS:
-			if (in.down & (BTN_B | BTN_A | BTN_START)) mode = MODE_BROWSE;
+			if (in.down & (BTN_B | BTN_A | BTN_START)) mode = back_mode;
+			break;
+		case MODE_FILES:
+			if (!files_input(&in)) { mode = back_mode = MODE_BROWSE; break; }
+			/* the actions menu opened */
+			if (menu_depth()) mode = MODE_MENU;
 			break;
 		case MODE_PROMPT:
 			if (prompt_t < 1) prompt_t += 0.1f;
@@ -1052,8 +1347,25 @@ int main(void) {
 		if (fabsf(sel - pos) < 0.002f) pos = sel;
 
 		bool modal = mode == MODE_MENU || mode == MODE_MESSAGE || mode == MODE_CREDITS;
+		bool over_files = mode == MODE_FILES || (modal && back_mode == MODE_FILES);
 		static bool snap_ok;
-		if (modal && snap_ok && !gfx_fast()) {
+		if (over_files) {
+			gfx_background();
+			files_draw();
+			draw_top();
+			if (modal) {
+				gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08A0);
+				if (mode == MODE_MENU) menu_draw();
+				else if (mode == MODE_MESSAGE) draw_message();
+				else draw_credits();
+			}
+			confirm_draw();
+			osk_draw();
+			draw_hints();
+			gfx_present();
+			continue;
+		}
+		if (modal && snap_ok && !gfx_fast() && !confirm_active() && !osk_active()) {
 			gfx_draw_snapshot();
 			draw_top();
 			if (mode == MODE_MENU) menu_draw();
@@ -1085,6 +1397,8 @@ int main(void) {
 			else if (mode == MODE_MESSAGE) draw_message();
 			else draw_credits();
 		} else if (mode == MODE_PROMPT) draw_prompt();
+		confirm_draw();
+		osk_draw();
 		draw_hints();
 		gfx_present();
 		/* the picture works: this start counts as a good one */

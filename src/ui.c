@@ -141,6 +141,7 @@ static int depth;
 #define ROW_H 30
 #define ROWS 8
 
+/* info rows can be moved onto (so long lists scroll), they just do nothing */
 static bool selectable(const MenuItem *it) { return it->type != MI_HEADER && it->type != MI_TEXT; }
 
 Menu *menu_push(const char *title) {
@@ -165,6 +166,14 @@ static MenuItem *add(Menu *m, MenuType t, const char *label, const char *hint) {
 
 void menu_header(Menu *m, const char *label) { add(m, MI_HEADER, label, NULL); }
 void menu_text(Menu *m, const char *label, const char *hint) { add(m, MI_TEXT, label, hint); }
+void menu_value(Menu *m, const char *value) {
+	if (m->n) snprintf(m->items[m->n - 1].value, sizeof(m->items[0].value), "%s", value ? value : "");
+}
+
+void menu_info(Menu *m, const char *label, const char *value, const char *hint) {
+	MenuItem *it = add(m, MI_INFO, label, hint);
+	snprintf(it->value, sizeof(it->value), "%s", value ? value : "");
+}
 
 void menu_action(Menu *m, const char *label, void (*fn)(int), int arg, const char *hint) {
 	MenuItem *it = add(m, MI_ACTION, label, hint);
@@ -252,19 +261,19 @@ void menu_draw(void) {
 			if (v < 0) v = 0;
 			if (v >= it->count) v = it->count - 1;
 			snprintf(val, sizeof(val), "%s", it->names[v]);
-		}
+		} else snprintf(val, sizeof(val), "%s", it->value);   /* info rows, and actions that show a value */
 		float label_w = rx - lx - 6;
 		if (*val) {
 			float vw = text_width(val, 16);
 			if (vw > (rx - lx) * 0.5f) vw = (rx - lx) * 0.5f;
 			label_w -= vw + 30;
 			text_draw_fit(rx, y + 6, val, 16, s ? C_TEXT : C_TEXT_DIM, ALIGN_RIGHT, (rx - lx) * 0.5f);
-			if (s) text_draw(rx - vw - 10, y + 6, "<", 16, C_TEXT, ALIGN_RIGHT);
+			if (s && (it->type == MI_ENUM || it->type == MI_TOGGLE)) text_draw(rx - vw - 10, y + 6, "<", 16, C_TEXT, ALIGN_RIGHT);
 		} else if (it->type == MI_ACTION) {
 			text_draw(rx, y + 6, ">", 16, s ? C_TEXT : C_TEXT_DIM, ALIGN_RIGHT);
 			label_w -= 20;
 		}
-		text_draw_fit(lx + 6, y + 6, it->label, 16, s ? C_TEXT : it->type == MI_TEXT ? C_TEXT_DIM : 0xD6E0D9FF, ALIGN_LEFT, label_w);
+		text_draw_fit(lx + 6, y + 6, it->label, 16, s ? C_TEXT : (it->type == MI_TEXT || it->type == MI_INFO) ? C_TEXT_DIM : 0xD6E0D9FF, ALIGN_LEFT, label_w);
 	}
 	MenuItem *it = &m->items[m->sel];
 	if (it->hint) {

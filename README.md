@@ -67,7 +67,28 @@ When TBox starts, it looks up every game without a cover by its title ID in the 
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Box art, Game folders, Video, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+Start opens the menu: view, **File manager**, **Apps**, **Settings**, **System info**, About TBox, and power options (backup dashboard, restart, turn off).
+
+## File manager
+
+Browse every drive. **A** opens a folder (or starts a `.xbe`), **B** goes up, **Y** marks items, **X** opens actions: copy, move, paste here, rename, delete, new folder and size. Copies run in the background with a progress bar; **B** stops them. Renaming and new folders use the on-screen keyboard.
+
+## Settings
+
+- Games: game folders, box art, look for games again
+- TBox picture: resolution and screen position
+- Xbox video output (480p, 720p, 1080i, widescreen/letterbox), audio (stereo/mono/surround, Dolby Digital, DTS), language
+- Date and time: time zone, daylight saving, set the clock
+- Network: automatic (DHCP) or manual addresses, used when TBox restarts
+- FTP: on or off (right away), user name and password
+- Fan: automatic or a fixed speed
+- Power light
+
+The Xbox settings are saved in the console itself, the same place its own dashboard keeps them, so games use them too.
+
+## System info
+
+Processor and motherboard temperature, fan speed, Xbox version, kernel, serial number, regions, AV cable, IP and MAC address, and free space on each drive.
 
 ## Building
 

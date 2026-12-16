@@ -98,7 +98,9 @@
   /home/claude/nxdk/lib/winapi/winerror.h /home/claude/tbox/src/gfx.h \
   /home/claude/nxdk/lib/pdclib/include/stdbool.h \
   /home/claude/tbox/src/games.h /home/claude/tbox/src/ui.h \
-  /home/claude/tbox/src/ftp.h /home/claude/tbox/src/artdl.h
+  /home/claude/tbox/src/ftp.h /home/claude/tbox/src/artdl.h \
+  /home/claude/tbox/src/dialogs.h /home/claude/tbox/src/files.h \
+  /home/claude/tbox/src/xsys.h
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL_main.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL_stdinc.h:
@@ -203,3 +205,6 @@
 /home/claude/tbox/src/ui.h:
 /home/claude/tbox/src/ftp.h:
 /home/claude/tbox/src/artdl.h:
+/home/claude/tbox/src/dialogs.h:
+/home/claude/tbox/src/files.h:
+/home/claude/tbox/src/xsys.h:

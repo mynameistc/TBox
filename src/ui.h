@@ -31,10 +31,11 @@ void button_box(float x, float y, float w, unsigned button, const char *label, r
 
 /* settings-style menus */
 #define MENU_MAX 200
-typedef enum { MI_HEADER, MI_ACTION, MI_ENUM, MI_TOGGLE, MI_TEXT } MenuType;
+typedef enum { MI_HEADER, MI_ACTION, MI_ENUM, MI_TOGGLE, MI_TEXT, MI_INFO } MenuType;
 typedef struct {
 	MenuType type;
 	char label[96];
+	char value[64];     /* MI_INFO: shown on the right */
 	const char *hint;
 	int *val;
 	const char *const *names;
@@ -55,6 +56,8 @@ void menu_action(Menu *m, const char *label, void (*fn)(int), int arg, const cha
 void menu_enum(Menu *m, const char *label, int *val, const char *const *names, int count, void (*changed)(int), const char *hint);
 void menu_toggle(Menu *m, const char *label, int *val, void (*changed)(int), const char *hint);
 void menu_text(Menu *m, const char *label, const char *hint);
+void menu_value(Menu *m, const char *value);   /* a value shown on the right of the last item */
+void menu_info(Menu *m, const char *label, const char *value, const char *hint);   /* label ... value, not selectable */
 bool menu_input(const Input *in);   /* false once the last menu closes */
 void menu_draw(void);
 void menu_hints(float x, float y);

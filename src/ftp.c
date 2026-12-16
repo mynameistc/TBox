@@ -36,6 +36,18 @@ const char *ftp_status(void) {
 bool ftp_ready(void) { return state == 1; }
 int ftp_clients(void) { return SDL_AtomicGet(&n_clients); }
 
+/* open control connections, so turning the server off can hang up on them */
+static SDL_mutex *track_lock;
+static int tracked[MAX_CLIENTS] = { -1, -1, -1, -1, -1, -1 };
+static void track(int s, bool add) {
+	SDL_LockMutex(track_lock);
+	for (int i = 0; i < MAX_CLIENTS; i++) {
+		if (add && tracked[i] < 0) { tracked[i] = s; break; }
+		if (!add && tracked[i] == s) { tracked[i] = -1; break; }
+	}
+	SDL_UnlockMutex(track_lock);
+}
+
 /* ---- one client ---- */
 
 typedef struct {
@@ -487,42 +499,62 @@ static int server_thread(void *unused) {
 	for (int i = 0; i < 120 && ip4_addr_isany_val(*netif_ip4_addr(g_pnetif)); i++) SDL_Delay(500);
 	if (ip4_addr_isany_val(*netif_ip4_addr(g_pnetif))) { state = -1; return 0; }
 	snprintf(ip_text, sizeof(ip_text), "%s", ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
-	state = 1;    /* the network is up; the server itself waits until it's wanted */
-	while (!want_listen) SDL_Delay(250);
+	state = 1;    /* the network is up; the server itself runs while it's wanted */
 
-	int ls = socket(AF_INET, SOCK_STREAM, 0);
-	struct sockaddr_in a;
-	memset(&a, 0, sizeof(a));
-	a.sin_family = AF_INET;
-	a.sin_addr.s_addr = htonl(INADDR_ANY);
-	a.sin_port = htons(21);
-	int yes = 1;
-	setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-	if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0) { listening = false; return 0; }
-	listening = true;
 	for (;;) {
-		struct sockaddr_in peer;
-		socklen_t pl = sizeof(peer);
-		int s = accept(ls, (struct sockaddr *)&peer, &pl);
-		if (s < 0) { SDL_Delay(100); continue; }
-		if (SDL_AtomicGet(&n_clients) >= MAX_CLIENTS) {
-			const char *busy = "421 Too many connections, try again soon.\r\n";
-			send(s, busy, strlen(busy), 0);
-			closesocket(s);
+		while (!want_listen) SDL_Delay(250);
+		int ls = socket(AF_INET, SOCK_STREAM, 0);
+		struct sockaddr_in a;
+		memset(&a, 0, sizeof(a));
+		a.sin_family = AF_INET;
+		a.sin_addr.s_addr = htonl(INADDR_ANY);
+		a.sin_port = htons(21);
+		int yes = 1;
+		setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+		if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0) {
+			if (ls >= 0) closesocket(ls);
+			listening = false;
+			SDL_Delay(1000);
 			continue;
 		}
-		Client *c = calloc(1, sizeof(Client));
-		if (!c) { closesocket(s); continue; }
-		c->ctrl = s;
-		c->pasv = -1;
-		struct sockaddr_in me;
-		socklen_t ml = sizeof(me);
-		getsockname(s, (struct sockaddr *)&me, &ml);
-		c->local_ip = me.sin_addr.s_addr;
-		SDL_AtomicAdd(&n_clients, 1);
-		SDL_Thread *t = SDL_CreateThread(client_thread, "ftp-client", c);
-		if (t) SDL_DetachThread(t);
-		else { closesocket(s); free(c); SDL_AtomicAdd(&n_clients, -1); }
+		listening = true;
+		while (want_listen) {
+			/* wake up now and then to see if the server was turned off */
+			fd_set fds;
+			FD_ZERO(&fds);
+			FD_SET(ls, &fds);
+			struct timeval tv = { 0, 400000 };
+			if (select(ls + 1, &fds, NULL, NULL, &tv) <= 0) continue;
+			struct sockaddr_in peer;
+			socklen_t pl = sizeof(peer);
+			int s = accept(ls, (struct sockaddr *)&peer, &pl);
+			if (s < 0) { SDL_Delay(100); continue; }
+			if (SDL_AtomicGet(&n_clients) >= MAX_CLIENTS) {
+				const char *busy = "421 Too many connections, try again soon.\r\n";
+				send(s, busy, strlen(busy), 0);
+				closesocket(s);
+				continue;
+			}
+			Client *c = calloc(1, sizeof(Client));
+			if (!c) { closesocket(s); continue; }
+			c->ctrl = s;
+			c->pasv = -1;
+			struct sockaddr_in me;
+			socklen_t ml = sizeof(me);
+			getsockname(s, (struct sockaddr *)&me, &ml);
+			c->local_ip = me.sin_addr.s_addr;
+			SDL_AtomicAdd(&n_clients, 1);
+			track(s, true);
+			SDL_Thread *t = SDL_CreateThread(client_thread, "ftp-client", c);
+			if (t) SDL_DetachThread(t);
+			else { track(s, false); closesocket(s); free(c); SDL_AtomicAdd(&n_clients, -1); }
+		}
+		/* turned off: stop listening and hang up on everyone */
+		closesocket(ls);
+		listening = false;
+		SDL_LockMutex(track_lock);
+		for (int i = 0; i < MAX_CLIENTS; i++) if (tracked[i] >= 0) shutdown(tracked[i], SHUT_RDWR);
+		SDL_UnlockMutex(track_lock);
 	}
 	return 0;
 }
@@ -531,9 +563,15 @@ void ftp_start(const char *user, const char *pass, bool listen_now) {
 	if (user && *user) snprintf(ftp_user, sizeof(ftp_user), "%s", user);
 	if (pass && *pass) snprintf(ftp_pass, sizeof(ftp_pass), "%s", pass);
 	want_listen = listen_now;
+	track_lock = SDL_CreateMutex();
 	SDL_Thread *t = SDL_CreateThread(server_thread, "ftp", NULL);
 	if (t) SDL_DetachThread(t);
 }
 
 void ftp_listen(void) { want_listen = true; }
+void ftp_set_login(const char *user, const char *pass) {
+	if (user && *user) snprintf(ftp_user, sizeof(ftp_user), "%s", user);
+	if (pass && *pass) snprintf(ftp_pass, sizeof(ftp_pass), "%s", pass);
+}
+void ftp_stop(void) { want_listen = false; }
 bool ftp_listening(void) { return listening; }
