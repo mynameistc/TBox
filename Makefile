@@ -1,6 +1,6 @@
 XBE_TITLE = TBox
 GEN_XISO =
-SRCS = $(CURDIR)/src/main.c $(CURDIR)/src/gfx.c $(CURDIR)/src/ui.c $(CURDIR)/src/games.c $(CURDIR)/src/ftp.c $(CURDIR)/src/gpu.c $(CURDIR)/src/https.c $(CURDIR)/src/artdl.c $(CURDIR)/src/dialogs.c $(CURDIR)/src/files.c $(CURDIR)/src/xsys.c $(CURDIR)/build/font_data.c
+SRCS = $(CURDIR)/src/main.c $(CURDIR)/src/gfx.c $(CURDIR)/src/ui.c $(CURDIR)/src/games.c $(CURDIR)/src/ftp.c $(CURDIR)/src/gpu.c $(CURDIR)/src/https.c $(CURDIR)/src/artdl.c $(CURDIR)/src/dialogs.c $(CURDIR)/src/files.c $(CURDIR)/src/xsys.c $(CURDIR)/src/icons_data.c $(CURDIR)/build/font_data.c
 NXDK_DIR ?= $(CURDIR)/../nxdk
 NXDK_SDL = y
 NXDK_NET = y

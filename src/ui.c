@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "icons_data.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -96,49 +97,62 @@ static void face_button(float x, float y, const char *t, rgba hi, rgba base, rgb
 	text_draw(x + 11, y + 3, t, 14, fade(letter, a), ALIGN_CENTER);
 }
 
-static void pill_button(float x, float y, float w, const char *t, rgba hi, rgba lo, rgba rim, rgba letter, unsigned char a) {
-	gfx_round_rect(x, y + 2, w, 18, 9, fade(rim, a), fade(rim, a));
-	gfx_round_rect(x + 1.5f, y + 3.5f, w - 3, 15, 7, fade(hi, a), fade(lo, a));
-	text_draw(x + w / 2, y + 4, t, 11, fade(letter, a), ALIGN_CENTER);
+/* original Xbox controller button pictures, made into textures the first time they're drawn */
+static const Icon *icon_for(unsigned btn, int part) {
+	switch (btn) {
+	case BTN_A: return &icon_a;
+	case BTN_B: return &icon_b;
+	case BTN_X: return &icon_x;
+	case BTN_Y: return &icon_y;
+	case BTN_WHITE: return &icon_white;
+	case BTN_BLACK: return &icon_black;
+	case BTN_START: return &icon_start;
+	case BTN_BACK: return &icon_back;
+	case BTN_LR: return part ? &icon_rt : &icon_lt;
+	case BTN_DPAD_LR: return &icon_dpad_lr;
+	default: return NULL;
+	}
 }
 
-static void trigger(float x, float y, const char *t, unsigned char a) {
-	gfx_round_rect(x, y + 1, 18, 20, 6, fade(0x0C0E0DFF, a), fade(0x0C0E0DFF, a));
-	gfx_round_rect(x + 1.5f, y + 2.5f, 15, 17, 5, fade(0x6A706CFF, a), fade(0x2A2E2BFF, a));
-	text_draw(x + 9, y + 4, t, 12, fade(0xF2F4F2FF, a), ALIGN_CENTER);
+static Tex *icon_tex(const Icon *ic) {
+	static const Icon *keys[12];
+	static Tex *texs[12];
+	for (int i = 0; i < 12; i++) {
+		if (keys[i] == ic) return texs[i];
+		if (!keys[i]) {
+			SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)ic->px, ic->w, ic->h, 32, ic->w * 4, SDL_PIXELFORMAT_ARGB8888);
+			if (!s) return NULL;
+			texs[i] = gfx_texture(s);
+			SDL_FreeSurface(s);
+			keys[i] = ic;
+			return texs[i];
+		}
+	}
+	return NULL;
 }
 
-static void dpad_lr(float x, float y, unsigned char a) {
-	/* a little d-pad with its left and right arms lit */
-	gfx_circle(x + 11, y + 11, 11, fade(0x2E3431FF, a));
-	gfx_round_rect(x + 8, y + 2, 6, 18, 2, fade(0x7A827DFF, a), fade(0x555C58FF, a));
-	gfx_round_rect(x + 2, y + 8, 18, 6, 2, fade(0xE6ECE8FF, a), fade(0xB9C2BCFF, a));
-	gfx_circle(x + 11, y + 11, 2, fade(0x2A2E2BFF, a));
+#define GLYPH_H 26.0f
+static float icon_w(const Icon *ic) { return ic->w * GLYPH_H / ic->h; }
+
+static float glyph_w(unsigned btn) {
+	const Icon *ic = icon_for(btn, 0);
+	if (ic) return btn == BTN_LR ? icon_w(ic) + 3 + icon_w(icon_for(btn, 1)) : icon_w(ic);
+	return 22;
 }
 
 void button_glyph(float x, float y, unsigned btn, unsigned char a) {
 	/* x,y = top-left of a 22px-high glyph */
-	switch (btn) {
-	case BTN_A: face_button(x, y, "A", 0x8EE35FFF, 0x3D9A1FFF, 0x1D4A0FFF, 0xFFFFFFFF, a); return;
-	case BTN_B: face_button(x, y, "B", 0xFF7A7AFF, 0xC4202AFF, 0x5E0E12FF, 0xFFFFFFFF, a); return;
-	case BTN_X: face_button(x, y, "X", 0x7FB0FFFF, 0x2357C4FF, 0x0F275EFF, 0xFFFFFFFF, a); return;
-	case BTN_Y: face_button(x, y, "Y", 0xFFE680FF, 0xE0A810FF, 0x6A4E05FF, 0x3A2A00FF, a); return;
-	case BTN_WHITE: face_button(x, y, "", 0xFFFFFFFF, 0xC9CFCBFF, 0x5A605CFF, 0, a); return;
-	case BTN_BLACK: face_button(x, y, "", 0x5A605CFF, 0x141615FF, 0x000000FF, 0, a); return;
-	case BTN_START: pill_button(x, y, 50, "START", 0xF4F6F4FF, 0xB4BCB6FF, 0x3A3F3CFF, 0x1A201DFF, a); return;
-	case BTN_BACK: pill_button(x, y, 46, "BACK", 0x5A605CFF, 0x1E2220FF, 0x0C0E0DFF, 0xF2F4F2FF, a); return;
-	case BTN_LR: trigger(x, y, "L", a); trigger(x + 21, y, "R", a); return;
-	case BTN_DPAD_LR: dpad_lr(x, y, a); return;
-	default: pill_button(x, y, 26, "?", 0xF4F6F4FF, 0xB4BCB6FF, 0x3A3F3CFF, 0x1A201DFF, a); return;
-	}
-}
-
-static float glyph_w(unsigned btn) {
-	switch (btn) {
-	case BTN_START: return 50;
-	case BTN_BACK: return 46;
-	case BTN_LR: return 39;
-	default: return btn & (BTN_A | BTN_B | BTN_X | BTN_Y | BTN_WHITE | BTN_BLACK | BTN_DPAD_LR) ? 22 : 26;
+	for (int part = 0; part < (btn == BTN_LR ? 2 : 1); part++) {
+		const Icon *ic = icon_for(btn, part);
+		Tex *t = ic ? icon_tex(ic) : NULL;
+		if (t) {
+			if (btn == BTN_START || btn == BTN_BACK || btn == BTN_BLACK)   /* dark buttons: a soft light behind them */
+				gfx_circle(x + icon_w(ic) / 2, y - 2 + GLYPH_H / 2, GLYPH_H / 2 + 1.5f, fade(0x8A948E70, a));
+			gfx_image(t, x, y - 2, icon_w(ic), GLYPH_H, 255, a);
+			x += icon_w(ic) + 3;
+			continue;
+		}
+		face_button(x, y, "?", 0xF4F6F4FF, 0xB4BCB6FF, 0x3A3F3CFF, 0x1A201DFF, a);   /* no picture */
 	}
 }
 
@@ -172,10 +186,10 @@ void hints_flush(float center_x) {
 
 void button_box(float x, float y, float w, unsigned btn, const char *label, rgba top, rgba bot, unsigned char a) {
 	gfx_round_rect(x, y, w, 44, 22, (top & 0xFFFFFF00) | a, (bot & 0xFFFFFF00) | a);
-	float tw = 22 + 10 + text_width(label, 20);
+	float tw = glyph_w(btn) + 10 + text_width(label, 20);
 	float x0 = x + (w - tw) / 2;
-	button_glyph(x0, y + 11, btn, a);
-	text_draw(x0 + 32, y + 10, label, 20, (C_TEXT & 0xFFFFFF00) | a, ALIGN_LEFT);
+	button_glyph(x0, y + 10, btn, a);
+	text_draw(x0 + glyph_w(btn) + 10, y + 10, label, 20, (C_TEXT & 0xFFFFFF00) | a, ALIGN_LEFT);
 }
 
 /* ---- menus ---- */
