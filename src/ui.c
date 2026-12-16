@@ -58,6 +58,9 @@ void pad_read(Input *in) {
 		if (ay < -16000) b |= BTN_UP;
 		if (ay > 16000) b |= BTN_DOWN;
 	}
+#ifdef HOST_TEST
+	{ extern unsigned host_buttons(void); b |= host_buttons(); }
+#endif
 	in->held = b;
 	in->down = b & ~prev;
 	in->rep = in->down;
@@ -132,11 +135,11 @@ static Menu stack[STACK];
 static int depth;
 
 #define PX ((SCREEN_W - PW) / 2)
-#define PY 60
+#define PY (60 + OY)
 #define PW 460
 #define PH 360
 #define ROW_H 30
-#define ROWS 9
+#define ROWS 8
 
 static bool selectable(const MenuItem *it) { return it->type != MI_HEADER && it->type != MI_TEXT; }
 
@@ -222,7 +225,6 @@ bool menu_input(const Input *in) {
 void menu_draw(void) {
 	if (!depth) return;
 	Menu *m = &stack[depth - 1];
-	gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08C8);
 	draw_panel(PX, PY, PW, PH);
 	text_draw_fit(PX + 24, PY + 16, m->title, 22, C_TEXT, ALIGN_LEFT, PW - 48);
 	float top = PY + 54, lx = PX + 20, rx = PX + PW - 22;

@@ -10,7 +10,7 @@ extern unsigned char font_ttf[];
 extern unsigned int font_ttf_len;
 
 SDL_Renderer *R;
-int SCREEN_W = 640;
+int SCREEN_W = 640, SCREEN_H = 480;
 const char *const RES_NAMES[] = { "Automatic (best your Xbox allows)", "480i / 480p", "720p", "1080i" };
 static SDL_Surface *canvas;
 static SDL_Texture *bg_tex;
@@ -18,11 +18,13 @@ static int out_w, out_h;
 static int *xmap, *ymap;
 static Uint32 *row_buf;
 static char mode_name[16];
+static SDL_Texture *snap_tex;
+static bool double_scale;   /* 1080i: the 960x540 canvas doubled exactly */
 
-#define CR(c) ((c) >> 24 & 0xFF)
-#define CG(c) ((c) >> 16 & 0xFF)
-#define CB(c) ((c) >> 8 & 0xFF)
-#define CA(c) ((c) & 0xFF)
+#define CR(c) ((int)((c) >> 24 & 0xFF))
+#define CG(c) ((int)((c) >> 16 & 0xFF))
+#define CB(c) ((int)((c) >> 8 & 0xFF))
+#define CA(c) ((int)((c) & 0xFF))
 
 const char *gfx_mode_name(void) { return mode_name; }
 
@@ -40,6 +42,7 @@ bool gfx_init(int res) {
 	DWORD enc = XVideoGetEncoderSettings();
 	bool hd = out_h >= 720, wide = hd || (enc & VIDEO_WIDESCREEN);
 	SCREEN_W = wide ? 854 : 640;
+	if (out_w == 1920 && out_h == 1080) { SCREEN_W = 960; SCREEN_H = 540; double_scale = true; }
 	if (out_h == 1080) snprintf(mode_name, sizeof(mode_name), "1080i");
 	else if (out_h == 720) snprintf(mode_name, sizeof(mode_name), "720p");
 	else snprintf(mode_name, sizeof(mode_name), "%s%s", (enc & VIDEO_MODE_480P) ? "480p" : "480i", wide ? " wide" : "");
@@ -73,6 +76,13 @@ void gfx_present(void) {
 	int spitch = canvas->pitch, dpitch = out_w * 4;
 	if (out_w == SCREEN_W && out_h == SCREEN_H) {
 		for (int y = 0; y < out_h; y++) memcpy(fb + y * dpitch, src + y * spitch, out_w * 4);
+	} else if (double_scale) {
+		for (int y = 0; y < SCREEN_H; y++) {
+			const Uint32 *s = (const Uint32 *)(src + y * spitch);
+			for (int x = 0; x < SCREEN_W; x++) row_buf[2 * x] = row_buf[2 * x + 1] = s[x];
+			memcpy(fb + (2 * y) * dpitch, row_buf, out_w * 4);
+			memcpy(fb + (2 * y + 1) * dpitch, row_buf, out_w * 4);
+		}
 	} else {
 		/* each canvas row is scaled once into a normal buffer, then copied to
 		   every TV row it covers (reading back the framebuffer is slow) */
@@ -203,6 +213,30 @@ void gfx_background(void) {
 		if (bg_tex) SDL_SetTextureBlendMode(bg_tex, SDL_BLENDMODE_NONE);
 	}
 	SDL_RenderCopy(R, bg_tex, NULL, NULL);
+}
+
+void gfx_snapshot(void) {
+	if (snap_tex) SDL_DestroyTexture(snap_tex);
+	snap_tex = NULL;
+	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!s) return;
+	for (int y = 0; y < SCREEN_H; y++) {
+		const Uint32 *a = (const Uint32 *)((Uint8 *)canvas->pixels + y * canvas->pitch);
+		Uint32 *b = (Uint32 *)((Uint8 *)s->pixels + y * s->pitch);
+		for (int x = 0; x < SCREEN_W; x++) {
+			Uint32 p = a[x];
+			/* about a quarter brightness, nudged toward the theme's dark green */
+			b[x] = 0xFF000000u | (((p >> 16 & 255) * 60 >> 8) + 4) << 16 | (((p >> 8 & 255) * 60 >> 8) + 7) << 8 | (((p & 255) * 60 >> 8) + 5);
+		}
+	}
+	snap_tex = gfx_texture(s);
+	SDL_FreeSurface(s);
+	if (snap_tex) SDL_SetTextureBlendMode(snap_tex, SDL_BLENDMODE_NONE);
+}
+
+void gfx_draw_snapshot(void) {
+	if (snap_tex) SDL_RenderCopy(R, snap_tex, NULL, NULL);
+	else gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08FF);
 }
 
 /* ---- text ---- */

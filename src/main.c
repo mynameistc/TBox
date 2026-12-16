@@ -15,7 +15,7 @@
 #include "ui.h"
 #include "ftp.h"
 
-#define VERSION "0.5"
+#define VERSION "0.6"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -392,7 +392,7 @@ static void draw_title_block(float y) {
 }
 
 static void draw_carousel(void) {
-	float cy = 205;
+	float cy = 205 + OY;
 	/* far covers first, the selected one last */
 	for (int d = 5; d >= 0; d--)
 		for (int side = -1; side <= 1; side += 2) {
@@ -402,13 +402,14 @@ static void draw_carousel(void) {
 			float off = i - pos, a = fabsf(off);
 			if (a > 4.6f) continue;
 			float sgn = off < 0 ? -1 : 1;
-			float x = a < 1 ? sgn * a * 175 : sgn * (175 + (a - 1) * 92);
+			float k = SCREEN_W / 640.f;   /* wider screens spread the covers out */
+			float x = a < 1 ? sgn * a * 175 * k : sgn * (175 * k + (a - 1) * 92 * k);
 			float scale = a < 1 ? 1 - 0.38f * a : 0.62f - 0.04f * (a - 1);
 			unsigned char shade = (unsigned char)(a < 1 ? 255 - 100 * a : 155 - 15 * (a - 1));
 			unsigned char alpha = a > 3.6f ? (unsigned char)(255 * (4.6f - a)) : 255;
 			draw_cover(i, SCREEN_W / 2 + x, cy + (1 - scale) * 30, scale, shade, alpha, true);
 		}
-	draw_title_block(388);
+	draw_title_block(388 + OY);
 }
 
 static int GRID_COLS = 5;
@@ -420,7 +421,7 @@ static float grid_scroll, hl_x, hl_y;
 static bool hl_ready;
 
 static void draw_grid(void) {
-	float total = GRID_COLS * GRID_W + (GRID_COLS - 1) * GRID_GX, x0 = (SCREEN_W - total) / 2, y0 = 66;
+	float total = GRID_COLS * GRID_W + (GRID_COLS - 1) * GRID_GX, x0 = (SCREEN_W - total) / 2, y0 = 66 + OY;
 	int row = sel / GRID_COLS, rows = (n_games + GRID_COLS - 1) / GRID_COLS;
 	float target = row - 0.5f;
 	if (target < 0) target = 0;
@@ -434,20 +435,20 @@ static void draw_grid(void) {
 	int first = (int)grid_scroll * GRID_COLS - GRID_COLS;
 	for (int i = first < 0 ? 0 : first; i < n_games && i < first + GRID_COLS * 5; i++) {
 		float x = x0 + (i % GRID_COLS) * (GRID_W + GRID_GX), y = y0 + (i / GRID_COLS - grid_scroll) * (GRID_H + GRID_GY);
-		if (y < 40 - GRID_H || y > 380) continue;
+		if (y < 40 - GRID_H || y > 380 + OY) continue;
 		float s = (float)GRID_W / COVER_W;
 		unsigned char alpha = 255;
-		if (y > 330) alpha = (unsigned char)(255 * (380 - y) / 50);
+		if (y > 330 + OY) alpha = (unsigned char)(255 * (380 + OY - y) / 50);
 		draw_cover(i, x + GRID_W / 2, y + GRID_H / 2, s, i == sel ? 255 : 200, alpha, false);
 	}
-	draw_title_block(392);
+	draw_title_block(392 + OY);
 }
 
 static float list_scroll;
 
 static void draw_list(void) {
-	float x = 36 + OX, y0 = 62, rh = 26, w = 330;
-	int rows = 13;
+	float x = 36 + OX, y0 = 62 + OY, rh = 26, w = 330;
+	int rows = 12;
 	float target = sel - rows / 2;
 	if (target > n_games - rows) target = n_games - rows;
 	if (target < 0) target = 0;
@@ -462,12 +463,12 @@ static void draw_list(void) {
 		text_draw_fit(x + 6, y + 4, games[i].title, 16, i == sel ? C_TEXT : C_TEXT_DIM, ALIGN_LEFT, w - 14);
 	}
 	SDL_RenderSetClipRect(R, NULL);
-	draw_cover(sel, 492 + OX, 205, 0.95f, 255, 255, true);
-	draw_title_block(398);
+	draw_cover(sel, 492 + OX, 205 + OY, 0.95f, 255, 255, true);
+	draw_title_block(398 + OY);
 }
 
 static void draw_hints(void) {
-	float x = 30, y = 446;
+	float x = 30, y = SCREEN_H - 34;
 	if (mode == MODE_PROMPT) {
 		x = hint(x, y, BTN_A, "Start");
 		hint(x, y, BTN_B, "Back");
@@ -488,9 +489,9 @@ static void draw_prompt(void) {
 	float e = 1 - (1 - prompt_t) * (1 - prompt_t);
 	gfx_rect(0, 0, SCREEN_W, SCREEN_H, (0x060A08 << 8) | (unsigned)(0xD8 * e));
 	float bob = sinf(anim * 0.05f) * 5;
-	draw_cover(sel, 170 + OX, 222 + bob, 1.12f, 255, (unsigned char)(255 * e), false);
+	draw_cover(sel, 170 + OX, 222 + OY + bob, 1.12f, 255, (unsigned char)(255 * e), false);
 
-	float tx = 320 + OX, tw = 640 - 320 - 34, ty = 92 + (1 - e) * 16;
+	float tx = 320 + OX, tw = 640 - 320 - 34, ty = 92 + OY + (1 - e) * 16;
 	static int size = 26, size_for = -1;
 	if (size_for != sel) {
 		size_for = sel;
@@ -513,14 +514,13 @@ static void draw_prompt(void) {
 		y += 36;
 	}
 	text_draw_fit(tx, y, g->dir, 14, (C_TEXT_DIM & 0xFFFFFF00) | a, ALIGN_LEFT, tw);
-	float by = 300, bw = (tw - 12) / 2;
+	float by = 300 + OY, bw = (tw - 12) / 2;
 	button_box(tx, by, bw, BTN_A, "Start", 0x4FC23AFF, 0x2E8A20FF, a);
 	button_box(tx + bw + 12, by, bw, BTN_B, "Back", 0x5B6660FF, 0x353D39FF, a);
 }
 
 static void draw_message(void) {
-	gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08C8);
-	float w = 460, h = 170, x = (SCREEN_W - w) / 2, y = 140;
+	float w = 460, h = 170, x = (SCREEN_W - w) / 2, y = 140 + OY;
 	draw_panel(x, y, w, h);
 	text_draw_wrapped(x + 26, y + 26, message, 18, C_TEXT, w - 52, 5);
 }
@@ -540,8 +540,7 @@ static const char *const CREDITS[] = {
 };
 
 static void draw_credits(void) {
-	gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08D8);
-	float w = 560, h = 330, x = (SCREEN_W - w) / 2, y = 64;
+	float w = 560, h = 330, x = (SCREEN_W - w) / 2, y = 64 + OY;
 	draw_panel(x, y, w, h);
 	float ty = y + 22;
 	for (unsigned i = 0; i < sizeof(CREDITS) / sizeof(CREDITS[0]); i++) {
@@ -841,7 +840,7 @@ int main(void) {
 
 	/* a first frame while the drives are scanned */
 	gfx_background();
-	text_draw(SCREEN_W / 2, 220, "Looking for games...", 20, C_TEXT_DIM, ALIGN_CENTER);
+	text_draw(SCREEN_W / 2, 220 + OY, "Looking for games...", 20, C_TEXT_DIM, ALIGN_CENTER);
 	gfx_present();
 	scan();
 
@@ -900,18 +899,37 @@ int main(void) {
 		pos += (sel - pos) * 0.22f;
 		if (fabsf(sel - pos) < 0.002f) pos = sel;
 
+		bool modal = mode == MODE_MENU || mode == MODE_MESSAGE || mode == MODE_CREDITS;
+		static bool snap_ok;
+		if (modal && snap_ok) {
+			gfx_draw_snapshot();
+			draw_top();
+			if (mode == MODE_MENU) menu_draw();
+			else if (mode == MODE_MESSAGE) draw_message();
+			else draw_credits();
+			draw_hints();
+			gfx_present();
+			continue;
+		}
+		if (!modal) snap_ok = false;
 		gfx_background();
 		if (!n_games) {
-			text_draw(SCREEN_W / 2, 190, "No games found", 26, C_TEXT, ALIGN_CENTER);
-			text_draw_wrapped(120 + OX, 232, "TBox looks in the Games folder on each drive (E:\\Games, F:\\Games, G:\\Games...). Each game needs its own folder with a default.xbe inside.", 16, C_TEXT_DIM, 400, 4);
+			text_draw(SCREEN_W / 2, 190 + OY, "No games found", 26, C_TEXT, ALIGN_CENTER);
+			text_draw_wrapped(120 + OX, 232 + OY, "TBox looks in the Games folder on each drive (E:\\Games, F:\\Games, G:\\Games...). Each game needs its own folder with a default.xbe inside.", 16, C_TEXT_DIM, 400, 4);
 		} else if (view == VIEW_GRID) draw_grid();
 		else if (view == VIEW_LIST) draw_list();
 		else draw_carousel();
 		draw_top();
-		if (mode == MODE_PROMPT) draw_prompt();
-		else if (mode == MODE_MENU) menu_draw();
-		else if (mode == MODE_MESSAGE) draw_message();
-		else if (mode == MODE_CREDITS) draw_credits();
+		if (modal) {
+			/* the first frame of a menu: keep a dark copy of the games behind it */
+			gfx_snapshot();
+			snap_ok = true;
+			gfx_draw_snapshot();
+			draw_top();
+			if (mode == MODE_MENU) menu_draw();
+			else if (mode == MODE_MESSAGE) draw_message();
+			else draw_credits();
+		} else if (mode == MODE_PROMPT) draw_prompt();
 		draw_hints();
 		gfx_present();
 	}
