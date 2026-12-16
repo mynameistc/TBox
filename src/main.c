@@ -16,7 +16,7 @@
 #include "ftp.h"
 #include "artdl.h"
 
-#define VERSION "0.11"
+#define VERSION "0.12"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -178,7 +178,7 @@ static void save_paths(void) {
 #define COVER_W 190
 #define COVER_H 270
 #define REFL_H 64
-#define KEEP_RANGE 30
+#define KEEP_RANGE 16
 
 typedef struct {
 	Tex *tex, *refl;

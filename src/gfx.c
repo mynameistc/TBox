@@ -27,7 +27,7 @@ static Tex *bg_tex;
 static int out_w, out_h;
 static int *xmap, *ymap;
 static Uint32 *row_buf;
-static char mode_name[16];
+static char mode_name[32];
 static Tex *snap_tex;
 static bool double_scale;   /* 1080i: the 960x540 canvas doubled exactly */
 
@@ -40,6 +40,8 @@ const char *gfx_mode_name(void) { return mode_name; }
 
 bool gfx_fast(void) { return use_gpu; }
 
+static bool try_gpu(void);
+
 static void set_mode_name(DWORD enc, bool wide) {
 	if (out_h == 1080) snprintf(mode_name, sizeof(mode_name), "1080i");
 	else if (out_h == 720) snprintf(mode_name, sizeof(mode_name), "720p");
@@ -47,18 +49,24 @@ static void set_mode_name(DWORD enc, bool wide) {
 }
 
 static bool init_gpu(int res) {
-	/* best first. 720p before 1080i: 1080i needs 16-bit colour to fit in
-	   memory with three screen buffers, and the GPU makes 720p look clean */
-	static const int modes[][3] = { { 1280, 720, 32 }, { 1920, 1080, 16 }, { 640, 480, 32 } };
-	int order[3] = { 0, 1, 2 };
-	if (res == RES_1080I) { order[0] = 1; order[1] = 0; }
-	else if (res == RES_480) { order[0] = 2; order[1] = 2; order[2] = 2; }
-	bool set = false;
-	for (int i = 0; i < 3 && !set; i++) {
+	/* best first. Automatic picks 720p: progressive, and the lightest on
+	   memory. 1080i is full 32-bit colour, with 16-bit only as a fallback if
+	   the Xbox can't find the memory for it. */
+	static const int modes[][3] = { { 1280, 720, 32 }, { 1920, 1080, 32 }, { 1920, 1080, 16 }, { 640, 480, 32 } };
+	int order[4] = { 0, 1, 2, 3 };
+	int count = 4;
+	if (res == RES_1080I) { order[0] = 1; order[1] = 2; order[2] = 0; order[3] = 3; }
+	else if (res == RES_480) { order[0] = 3; count = 1; }
+	else if (res == RES_AUTO || res == RES_720P) { order[1] = 3; count = 2; }
+	for (int i = 0; i < count; i++) {
 		const int *m = modes[order[i]];
-		set = XVideoSetMode(m[0], m[1], m[2], REFRESH_DEFAULT);
+		if (!XVideoSetMode(m[0], m[1], m[2], REFRESH_DEFAULT)) continue;
+		if (try_gpu()) return true;
 	}
-	if (!set) return false;
+	return false;
+}
+
+static bool try_gpu(void) {
 	VIDEO_MODE vm = XVideoGetMode();
 	out_w = vm.width;
 	out_h = vm.height;
@@ -69,6 +77,7 @@ static bool init_gpu(int res) {
 	sx = (float)out_w / SCREEN_W;
 	sy = (float)out_h / SCREEN_H;
 	set_mode_name(enc, wide);
+	if (vm.bpp == 16) snprintf(mode_name + strlen(mode_name), sizeof(mode_name) - strlen(mode_name), " 16-bit");
 	if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0) return false;
 	return gpu_init(out_w, out_h, vm.bpp);
 }

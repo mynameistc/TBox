@@ -117,6 +117,10 @@ bool gpu_init(int w, int h, int bpp) {
 	if (bpp == 16) pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5, false);
 	if (pb_init()) return false;
 	pb_show_front_screen();
+	/* pbkit draws into its own buffers now; the one XVideoSetMode made is
+	   no longer shown, and at 1080i it's 8 MB worth having back */
+	unsigned char *old = XVideoGetFB();
+	if (old) MmFreeContiguousMemory(old);
 	load_shaders();
 	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 1, 32, SDL_PIXELFORMAT_ARGB8888);
 	if (!s) return false;
