@@ -1,0 +1,10 @@
+/* TBox: texture times vertex colour */
+struct vOut {
+	float4 col  : COLOR;
+	float2 tex0 : TEXCOORD0;
+};
+
+float4 main(vOut I, uniform sampler2D tex) : COLOR
+{
+	return tex2D(tex, I.tex0.xy) * I.col;
+}

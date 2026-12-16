@@ -17,18 +17,24 @@ typedef unsigned int rgba;   /* 0xRRGGBBAA */
 #define ALIGN_CENTER 1
 #define ALIGN_RIGHT  2
 
-extern SDL_Renderer *R;
+/* a picture ready to draw; w and h are its size in layout units */
+typedef struct Tex Tex;
 
-bool gfx_init(int res);
+/* software: SDL's software renderer on the CPU (the fallback); otherwise the GPU */
+bool gfx_init(int res, bool software);
+bool gfx_fast(void);
+void gfx_shutdown(void);            /* before starting another program */                 /* true on the GPU: no need for shortcuts like snapshots */
 const char *gfx_mode_name(void);   /* "1080i", "720p", "480p" ... */
 void gfx_present(void);
 void gfx_clear(void);
 
-SDL_Texture *gfx_texture(SDL_Surface *s);   /* does not free s */
+Tex *gfx_texture(SDL_Surface *s);   /* does not free s */
+void gfx_tex_free(Tex *t);
+void gfx_tex_blend(Tex *t, bool blend);   /* software renderer: skip blending for opaque pictures */
 void gfx_rect(float x, float y, float w, float h, rgba c);
 void gfx_round_rect(float x, float y, float w, float h, int r, rgba top, rgba bottom);
 void gfx_circle(float cx, float cy, float r, rgba c);
-void gfx_image(SDL_Texture *t, float x, float y, float w, float h, unsigned char shade, unsigned char alpha);
+void gfx_image(Tex *t, float x, float y, float w, float h, unsigned char shade, unsigned char alpha);
 void gfx_background(void);
 /* a darkened copy of what's on screen, drawn behind menus so the games
    behind them aren't redrawn every frame */

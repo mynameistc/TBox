@@ -15,7 +15,7 @@
 #include "ui.h"
 #include "ftp.h"
 
-#define VERSION "0.7"
+#define VERSION "0.8"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -40,6 +40,7 @@ static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
 static int n_paths;
 static int ftp_on = 1;
+static bool software_render;
 static char ftp_user[64] = "xbox", ftp_pass[64] = "xbox";
 static char last_xbe[300];
 
@@ -116,6 +117,7 @@ static void load_state(void) {
 			if (!strncmp(line, "path=", 5) && line[5] && n_paths < MAX_PATHS)
 				snprintf(paths[n_paths++], sizeof(paths[0]), "%s", line + 5);
 			else if (!strncmp(line, "ftp=", 4)) ftp_on = atoi(line + 4) != 0;
+			else if (!strncmp(line, "renderer=", 9)) software_render = !strncmp(line + 9, "software", 8);
 			else if (!strncmp(line, "ftp_user=", 9) && line[9]) snprintf(ftp_user, sizeof(ftp_user), "%s", line + 9);
 			else if (!strncmp(line, "ftp_pass=", 9) && line[9]) snprintf(ftp_pass, sizeof(ftp_pass), "%s", line + 9);
 		}
@@ -163,7 +165,7 @@ static void save_paths(void) {
 #define KEEP_RANGE 30
 
 typedef struct {
-	SDL_Texture *tex, *refl;
+	Tex *tex, *refl;
 	bool tried;
 } Cover;
 static Cover *covers;
@@ -292,18 +294,18 @@ static void cover_set(int i, SDL_Surface *art) {
 	}
 	if (!s) return;
 	covers[i].tex = gfx_texture(s);
+	gfx_tex_blend(covers[i].tex, false);
 	SDL_Surface *r = surf_reflection(s, REFL_H);
 	if (r) {
 		covers[i].refl = gfx_texture(r);
-		if (covers[i].refl) SDL_SetTextureBlendMode(covers[i].refl, SDL_BLENDMODE_BLEND);
 		SDL_FreeSurface(r);
 	}
 	SDL_FreeSurface(s);
 }
 
 static void cover_free(int i) {
-	if (covers[i].tex) SDL_DestroyTexture(covers[i].tex);
-	if (covers[i].refl) SDL_DestroyTexture(covers[i].refl);
+	gfx_tex_free(covers[i].tex);
+	gfx_tex_free(covers[i].refl);
 	covers[i].tex = covers[i].refl = NULL;
 	covers[i].tried = false;
 }
@@ -348,10 +350,10 @@ static void draw_cover(int i, float cx, float cy, float scale, unsigned char sha
 	float w = COVER_W * scale, h = COVER_H * scale;
 	float x = cx - w / 2, y = cy - h / 2;
 	/* drop shadow */
-	gfx_round_rect(x + 4, y + 6, w, h, 6, 0x00000050, 0x00000070);
+	if (gfx_fast()) gfx_rect(x + 4, y + 6, w, h, 0x00000060);
+	else gfx_round_rect(x + 4, y + 6, w, h, 6, 0x00000050, 0x00000070);
 	if (covers[i].tex) {
 		/* opaque covers skip blending, which is much faster in software */
-		SDL_SetTextureBlendMode(covers[i].tex, alpha < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
 		gfx_image(covers[i].tex, x, y, w, h, shade, alpha);
 	}
 	else gfx_round_rect(x, y, w, h, 4, 0x26302CFF, 0x1A201EFF);
@@ -565,6 +567,7 @@ static void launch(const char *xbe) {
 		gfx_rect(0, 0, SCREEN_W, SCREEN_H, (unsigned)(i * 21));
 		gfx_present();
 	}
+	gfx_shutdown();
 	XLaunchXBE(dev);
 	snprintf(message, sizeof(message), "Couldn't start %s.", xbe);
 	mode = MODE_MESSAGE;
@@ -621,6 +624,7 @@ static void act_restart_tbox(int v) {
 	int n = XeImageFileName->Length < sizeof(self) - 1 ? XeImageFileName->Length : sizeof(self) - 1;
 	memcpy(self, XeImageFileName->Buffer, n);
 	self[n] = 0;
+	gfx_shutdown();
 	XLaunchXBE(self);
 }
 
@@ -646,8 +650,8 @@ static void act_light(int v) {
 	menu_enum(m, "Second color", &led_c2, LED_COLOR_NAMES, 4, led_changed, "Used by Alternate.");
 	menu_text(m, "Kept until the Xbox turns off", "TBox sets it again each time it starts. The eject button has no light of its own.");
 }
-static void act_dashboard(int v) { (void)v; save_state(); XLaunchXBE(NULL); }
-static void act_restart(int v) { (void)v; save_state(); HalReturnToFirmware(HalRebootRoutine); }
+static void act_dashboard(int v) { (void)v; save_state(); gfx_shutdown(); XLaunchXBE(NULL); }
+static void act_restart(int v) { (void)v; save_state(); gfx_shutdown(); HalReturnToFirmware(HalRebootRoutine); }
 static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
 static void act_rescan(int v);
 static void act_folders(int v);
@@ -825,7 +829,7 @@ static void scan(void) {
 
 int main(void) {
 	load_state();
-	if (!gfx_init(video_res)) { XReboot(); return 1; }
+	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();
@@ -900,7 +904,7 @@ int main(void) {
 
 		bool modal = mode == MODE_MENU || mode == MODE_MESSAGE || mode == MODE_CREDITS;
 		static bool snap_ok;
-		if (modal && snap_ok) {
+		if (modal && snap_ok && !gfx_fast()) {
 			gfx_draw_snapshot();
 			draw_top();
 			if (mode == MODE_MENU) menu_draw();
@@ -920,11 +924,14 @@ int main(void) {
 		else draw_carousel();
 		draw_top();
 		if (modal) {
-			/* the first frame of a menu: keep a dark copy of the games behind it */
-			gfx_snapshot();
-			snap_ok = true;
-			gfx_draw_snapshot();
-			draw_top();
+			if (gfx_fast()) gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08C8);
+			else {
+				/* the first frame of a menu: keep a dark copy of the games behind it */
+				gfx_snapshot();
+				snap_ok = true;
+				gfx_draw_snapshot();
+				draw_top();
+			}
 			if (mode == MODE_MENU) menu_draw();
 			else if (mode == MODE_MESSAGE) draw_message();
 			else draw_credits();

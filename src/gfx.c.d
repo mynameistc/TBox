@@ -76,7 +76,7 @@
   /home/claude/nxdk/lib/hal/video.h \
   /home/claude/nxdk/lib/xboxkrnl/xboxkrnl.h \
   /home/claude/nxdk/lib/xboxkrnl/xboxdef.h \
-  /home/claude/nxdk/lib/xboxkrnl/ntstatus.h
+  /home/claude/nxdk/lib/xboxkrnl/ntstatus.h /home/claude/tbox/src/gpu.h
 /home/claude/tbox/src/gfx.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL_main.h:
@@ -155,3 +155,4 @@
 /home/claude/nxdk/lib/xboxkrnl/xboxkrnl.h:
 /home/claude/nxdk/lib/xboxkrnl/xboxdef.h:
 /home/claude/nxdk/lib/xboxkrnl/ntstatus.h:
+/home/claude/tbox/src/gpu.h:

@@ -5,20 +5,30 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
+#include "gpu.h"
 
 extern unsigned char font_ttf[];
 extern unsigned int font_ttf_len;
 
-SDL_Renderer *R;
+static SDL_Renderer *R;
 int SCREEN_W = 640, SCREEN_H = 480;
+static bool use_gpu;
+static float sx = 1, sy = 1;    /* screen pixels per layout unit (GPU) */
+
+struct Tex {
+	SDL_Texture *sw;
+	GpuTex *gpu;
+	float w, h;         /* layout units */
+	bool blend;
+};
 const char *const RES_NAMES[] = { "Automatic (best your Xbox allows)", "480i / 480p", "720p", "1080i" };
 static SDL_Surface *canvas;
-static SDL_Texture *bg_tex;
+static Tex *bg_tex;
 static int out_w, out_h;
 static int *xmap, *ymap;
 static Uint32 *row_buf;
 static char mode_name[16];
-static SDL_Texture *snap_tex;
+static Tex *snap_tex;
 static bool double_scale;   /* 1080i: the 960x540 canvas doubled exactly */
 
 #define CR(c) ((int)((c) >> 24 & 0xFF))
@@ -28,7 +38,48 @@ static bool double_scale;   /* 1080i: the 960x540 canvas doubled exactly */
 
 const char *gfx_mode_name(void) { return mode_name; }
 
-bool gfx_init(int res) {
+bool gfx_fast(void) { return use_gpu; }
+
+static void set_mode_name(DWORD enc, bool wide) {
+	if (out_h == 1080) snprintf(mode_name, sizeof(mode_name), "1080i");
+	else if (out_h == 720) snprintf(mode_name, sizeof(mode_name), "720p");
+	else snprintf(mode_name, sizeof(mode_name), "%s%s", (enc & VIDEO_MODE_480P) ? "480p" : "480i", wide ? " wide" : "");
+}
+
+static bool init_gpu(int res) {
+	/* best first. 720p before 1080i: 1080i needs 16-bit colour to fit in
+	   memory with three screen buffers, and the GPU makes 720p look clean */
+	static const int modes[][3] = { { 1280, 720, 32 }, { 1920, 1080, 16 }, { 640, 480, 32 } };
+	int order[3] = { 0, 1, 2 };
+	if (res == RES_1080I) { order[0] = 1; order[1] = 0; }
+	else if (res == RES_480) { order[0] = 2; order[1] = 2; order[2] = 2; }
+	bool set = false;
+	for (int i = 0; i < 3 && !set; i++) {
+		const int *m = modes[order[i]];
+		set = XVideoSetMode(m[0], m[1], m[2], REFRESH_DEFAULT);
+	}
+	if (!set) return false;
+	VIDEO_MODE vm = XVideoGetMode();
+	out_w = vm.width;
+	out_h = vm.height;
+	DWORD enc = XVideoGetEncoderSettings();
+	bool wide = out_h >= 720 || (enc & VIDEO_WIDESCREEN);
+	SCREEN_W = wide ? 854 : 640;
+	SCREEN_H = 480;
+	sx = (float)out_w / SCREEN_W;
+	sy = (float)out_h / SCREEN_H;
+	set_mode_name(enc, wide);
+	if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0) return false;
+	return gpu_init(out_w, out_h, vm.bpp);
+}
+
+bool gfx_init(int res, bool software) {
+	if (!software && init_gpu(res)) {
+		use_gpu = true;
+		return TTF_Init() >= 0;
+	}
+	use_gpu = false;
+	sx = sy = 1;
 	/* the modes to try, best first; the Xbox only offers the ones its video
 	   settings (and AV cable) allow */
 	static const int modes[][2] = { { 1920, 1080 }, { 1280, 720 }, { 640, 480 } };
@@ -42,10 +93,9 @@ bool gfx_init(int res) {
 	DWORD enc = XVideoGetEncoderSettings();
 	bool hd = out_h >= 720, wide = hd || (enc & VIDEO_WIDESCREEN);
 	SCREEN_W = wide ? 854 : 640;
+	SCREEN_H = 480;
 	if (out_w == 1920 && out_h == 1080) { SCREEN_W = 960; SCREEN_H = 540; double_scale = true; }
-	if (out_h == 1080) snprintf(mode_name, sizeof(mode_name), "1080i");
-	else if (out_h == 720) snprintf(mode_name, sizeof(mode_name), "720p");
-	else snprintf(mode_name, sizeof(mode_name), "%s%s", (enc & VIDEO_MODE_480P) ? "480p" : "480i", wide ? " wide" : "");
+	set_mode_name(enc, wide);
 
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) < 0) return false;
 	canvas = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -64,11 +114,13 @@ bool gfx_init(int res) {
 }
 
 void gfx_clear(void) {
+	if (use_gpu) { gpu_quad(NULL, 0, 0, out_w, out_h, 0x000000FF); return; }
 	SDL_SetRenderDrawColor(R, 0, 0, 0, 255);
 	SDL_RenderClear(R);
 }
 
 void gfx_present(void) {
+	if (use_gpu) { gpu_frame_end(); return; }
 	SDL_RenderPresent(R);
 	XVideoWaitForVBlank();
 	Uint8 *fb = (Uint8 *)XVideoGetFB();
@@ -101,13 +153,46 @@ void gfx_present(void) {
 	XVideoFlushFB();
 }
 
-SDL_Texture *gfx_texture(SDL_Surface *s) {
+Tex *gfx_texture(SDL_Surface *s) {
 	if (!s) return NULL;
-	SDL_Texture *t = SDL_CreateTextureFromSurface(R, s);
+	Tex *t = calloc(1, sizeof(Tex));
+	if (!t) return NULL;
+	t->w = s->w;
+	t->h = s->h;
+	t->blend = true;
+	if (use_gpu) t->gpu = gpu_tex_create(s);
+	else {
+		t->sw = SDL_CreateTextureFromSurface(R, s);
+		if (t->sw) SDL_SetTextureBlendMode(t->sw, SDL_BLENDMODE_BLEND);
+	}
+	if (!t->sw && !t->gpu) { free(t); return NULL; }
 	return t;
 }
 
+void gfx_tex_free(Tex *t) {
+	if (!t) return;
+	if (t->sw) SDL_DestroyTexture(t->sw);
+	if (t->gpu) gpu_tex_free(t->gpu);
+	free(t);
+}
+
+void gfx_tex_blend(Tex *t, bool blend) { if (t) t->blend = blend; }
+
+void gfx_shutdown(void) { if (use_gpu) gpu_shutdown(); }
+
+/* draws t at layout position and size, tinted */
+static void draw_tex(Tex *t, float x, float y, float w, float h, rgba c) {
+	if (!t || w <= 0 || h <= 0) return;
+	if (use_gpu) { gpu_quad(t->gpu, x * sx, y * sy, w * sx, h * sy, c); return; }
+	SDL_SetTextureBlendMode(t->sw, (t->blend || CA(c) < 255) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+	SDL_SetTextureColorMod(t->sw, CR(c), CG(c), CB(c));
+	SDL_SetTextureAlphaMod(t->sw, CA(c));
+	SDL_Rect d = { (int)x, (int)y, (int)(w + 0.5f), (int)(h + 0.5f) };
+	SDL_RenderCopy(R, t->sw, NULL, &d);
+}
+
 void gfx_rect(float x, float y, float w, float h, rgba c) {
+	if (use_gpu) { if (w > 0 && h > 0) gpu_quad(NULL, x * sx, y * sy, w * sx, h * sy, c); return; }
 	SDL_SetRenderDrawBlendMode(R, CA(c) == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
 	SDL_SetRenderDrawColor(R, CR(c), CG(c), CB(c), CA(c));
 	SDL_Rect r = { (int)x, (int)y, (int)(w + 0.5f), (int)(h + 0.5f) };
@@ -116,7 +201,7 @@ void gfx_rect(float x, float y, float w, float h, rgba c) {
 
 /* ---- rounded rectangles: drawn once into a texture and kept ---- */
 
-typedef struct { int w, h, r; rgba top, bot; SDL_Texture *t; unsigned last; } RR;
+typedef struct { int w, h, r; rgba top, bot; Tex *t; unsigned last; } RR;
 #define RR_MAX 64
 static RR rr_cache[RR_MAX];
 static unsigned frame_no = 0;
@@ -162,30 +247,27 @@ void gfx_round_rect(float x, float y, float w, float h, int r, rgba top, rgba bo
 		else if (!slot || (slot->t && e->last < slot->last)) slot = e;
 	}
 	if (!hit) {
-		if (slot->t) SDL_DestroyTexture(slot->t);
+		if (slot->t) gfx_tex_free(slot->t);
+		slot->t = NULL;
+		/* made at layout size (the GPU scales it smoothly): screen-sized
+		   copies of big panels would use a lot of memory */
 		SDL_Surface *s = make_round(iw, ih, r, top, bot);
 		slot->t = gfx_texture(s);
 		SDL_FreeSurface(s);
 		if (!slot->t) return;
-		SDL_SetTextureBlendMode(slot->t, SDL_BLENDMODE_BLEND);
 		slot->w = iw; slot->h = ih; slot->r = r; slot->top = top; slot->bot = bot;
 		hit = slot;
 	}
 	hit->last = frame_no;
-	SDL_Rect d = { (int)x, (int)y, iw, ih };
-	SDL_RenderCopy(R, hit->t, NULL, &d);
+	draw_tex(hit->t, (int)x, (int)y, iw, ih, 0xFFFFFFFF);
 }
 
 void gfx_circle(float cx, float cy, float r, rgba c) {
 	gfx_round_rect(cx - r, cy - r, r * 2, r * 2, (int)r, c, c);
 }
 
-void gfx_image(SDL_Texture *t, float x, float y, float w, float h, unsigned char shade, unsigned char alpha) {
-	if (!t) return;
-	SDL_SetTextureColorMod(t, shade, shade, shade);
-	SDL_SetTextureAlphaMod(t, alpha);
-	SDL_Rect d = { (int)x, (int)y, (int)(w + 0.5f), (int)(h + 0.5f) };
-	SDL_RenderCopy(R, t, NULL, &d);
+void gfx_image(Tex *t, float x, float y, float w, float h, unsigned char shade, unsigned char alpha) {
+	draw_tex(t, x, y, w, h, (rgba)shade << 24 | (rgba)shade << 16 | (rgba)shade << 8 | alpha);
 }
 
 /* dark green-black gradient with a soft glow, made once */
@@ -210,13 +292,14 @@ void gfx_background(void) {
 			}
 		bg_tex = gfx_texture(s);
 		SDL_FreeSurface(s);
-		if (bg_tex) SDL_SetTextureBlendMode(bg_tex, SDL_BLENDMODE_NONE);
+		gfx_tex_blend(bg_tex, false);
 	}
-	SDL_RenderCopy(R, bg_tex, NULL, NULL);
+	draw_tex(bg_tex, 0, 0, SCREEN_W, SCREEN_H, 0xFFFFFFFF);
 }
 
 void gfx_snapshot(void) {
-	if (snap_tex) SDL_DestroyTexture(snap_tex);
+	if (use_gpu) return;
+	if (snap_tex) gfx_tex_free(snap_tex);
 	snap_tex = NULL;
 	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
 	if (!s) return;
@@ -231,11 +314,11 @@ void gfx_snapshot(void) {
 	}
 	snap_tex = gfx_texture(s);
 	SDL_FreeSurface(s);
-	if (snap_tex) SDL_SetTextureBlendMode(snap_tex, SDL_BLENDMODE_NONE);
+	gfx_tex_blend(snap_tex, false);
 }
 
 void gfx_draw_snapshot(void) {
-	if (snap_tex) SDL_RenderCopy(R, snap_tex, NULL, NULL);
+	if (snap_tex) draw_tex(snap_tex, 0, 0, SCREEN_W, SCREEN_H, 0xFFFFFFFF);
 	else gfx_rect(0, 0, SCREEN_W, SCREEN_H, 0x060A08FF);
 }
 
@@ -243,15 +326,15 @@ void gfx_draw_snapshot(void) {
 
 #define KEY_MAX 160
 #define TEXT_CACHE 256
-typedef struct { char key[KEY_MAX]; int size; SDL_Texture *t; int w, h; unsigned last; } TE;
+typedef struct { char key[KEY_MAX]; int size; Tex *t; float w, h; unsigned last; } TE;
 static TE tcache[TEXT_CACHE];
-static TTF_Font *fonts[64];
+static TTF_Font *fonts[160];
 
 void text_frame(void) { frame_no++; }
 
 static TTF_Font *font(int size) {
 	if (size < 6) size = 6;
-	if (size > 63) size = 63;
+	if (size > 159) size = 159;
 	if (!fonts[size]) fonts[size] = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, font_ttf_len), 1, size);
 	return fonts[size];
 }
@@ -267,20 +350,20 @@ static TE *render(const char *s, int size) {
 	}
 	if (slot->t) {
 		if (slot->last == frame_no) return NULL;
-		SDL_DestroyTexture(slot->t);
+		gfx_tex_free(slot->t);
 		slot->t = NULL;
 	}
-	TTF_Font *f = font(size);
+	/* on the GPU, text is drawn at the screen's own resolution */
+	TTF_Font *f = font((int)(size * sy + 0.5f));
 	if (!f) return NULL;
 	SDL_Color white = { 255, 255, 255, 255 };
 	SDL_Surface *surf = TTF_RenderUTF8_Blended(f, s, white);
 	if (!surf) return NULL;
 	slot->t = gfx_texture(surf);
-	slot->w = surf->w;
-	slot->h = surf->h;
+	slot->w = surf->w / sy;
+	slot->h = surf->h / sy;
 	SDL_FreeSurface(surf);
 	if (!slot->t) return NULL;
-	SDL_SetTextureBlendMode(slot->t, SDL_BLENDMODE_BLEND);
 	strncpy(slot->key, s, KEY_MAX - 1);
 	slot->key[KEY_MAX - 1] = 0;
 	slot->size = size;
@@ -297,10 +380,8 @@ static void draw_entry(TE *e, float x, float y, float sc, rgba c, int align) {
 	float w = e->w * sc, h = e->h * sc;
 	if (align == ALIGN_CENTER) x -= w / 2;
 	else if (align == ALIGN_RIGHT) x -= w;
-	SDL_SetTextureColorMod(e->t, CR(c), CG(c), CB(c));
-	SDL_SetTextureAlphaMod(e->t, CA(c));
-	SDL_Rect d = { (int)x, (int)y, (int)(w + 0.5f), (int)(h + 0.5f) };
-	SDL_RenderCopy(R, e->t, NULL, &d);
+	if (!use_gpu) { x = (int)x; y = (int)y; }
+	draw_tex(e->t, x, y, w, h, c);
 }
 
 void text_draw(float x, float y, const char *s, int size, rgba c, int align) {

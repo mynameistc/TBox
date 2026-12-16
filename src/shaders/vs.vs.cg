@@ -1,0 +1,22 @@
+/* TBox: 2D quads. Positions come in TBox's layout units and are scaled to
+   the screen's pixels; colour and texture coordinates pass straight through. */
+struct vIn {
+	float4 pos : POSITION;
+	float4 col : DIFFUSE;
+	float4 tex : TEXCOORD0;
+};
+
+struct vOut {
+	float4 pos  : POSITION;
+	float4 col  : COLOR;
+	float4 tex0 : TEXCOORD0;
+};
+
+vOut main(vIn I, uniform float4 xform)
+{
+	vOut r;
+	r.pos = float4(I.pos.x * xform.x + xform.z, I.pos.y * xform.y + xform.w, 1.0, 1.0);
+	r.col = I.col;
+	r.tex0 = I.tex;
+	return r;
+}
