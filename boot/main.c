@@ -41,6 +41,36 @@ static bool exists(const char *dos) {
 	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* true if dos is a whole XBE: the right header, and every section's data
+   actually in the file (a cut-off upload fails this) */
+static bool xbe_ok(const char *dos) {
+	if (!exists(dos)) return false;
+	FILE *f = fopen(dos, "rb");
+	if (!f) return false;
+	unsigned char h[0x180];
+	bool ok = fread(h, 1, sizeof(h), f) == sizeof(h) && !memcmp(h, "XBEH", 4);
+	if (ok) {
+		fseek(f, 0, SEEK_END);
+		long size = ftell(f);
+		unsigned base, nsec, secs;
+		memcpy(&base, h + 0x104, 4);
+		memcpy(&nsec, h + 0x11C, 4);
+		memcpy(&secs, h + 0x120, 4);
+		ok = base == 0x10000 && nsec > 0 && nsec < 64 && secs > base;
+		for (unsigned i = 0; ok && i < nsec; i++) {
+			unsigned char sh[56];
+			ok = fseek(f, (long)(secs - base + i * 56), SEEK_SET) == 0 && fread(sh, 1, 56, f) == 56;
+			if (!ok) break;
+			unsigned raw, rsize;
+			memcpy(&raw, sh + 12, 4);
+			memcpy(&rsize, sh + 16, 4);
+			ok = (unsigned long long)raw + rsize <= (unsigned long long)size;
+		}
+	}
+	fclose(f);
+	return ok;
+}
+
 static void start(const char *dos) {
 	int p = partition(dos[0]);
 	if (!p || dos[1] != ':') return;
@@ -153,17 +183,26 @@ int main(void) {
 	/* an update uploaded while TBox was running waits as default.xbe.new */
 	char pending[310];
 	snprintf(pending, sizeof(pending), "%s.new", tbox);
+	if (exists(pending) && !xbe_ok(pending)) {
+		/* a cut-off upload: keep the TBox that works and throw this away */
+		SetFileAttributesA(pending, FILE_ATTRIBUTE_NORMAL);
+		DeleteFileA(pending);
+	}
 	if (exists(pending)) {
-		SetFileAttributesA(tbox, FILE_ATTRIBUTE_NORMAL);
-		DeleteFileA(tbox);
-		MoveFileA(pending, tbox);
+		/* keep the old one as default.xbe.old until the new one is in place */
+		char old[310];
+		snprintf(old, sizeof(old), "%s.old", tbox);
+		SetFileAttributesA(old, FILE_ATTRIBUTE_NORMAL);
+		DeleteFileA(old);
+		MoveFileA(tbox, old);
+		if (!MoveFileA(pending, tbox)) MoveFileA(old, tbox);
 	}
 	/* TBox straight away, unless it's missing or has failed to start three times
 	   in a row (it already retries in a safer video mode, then without the GPU) */
-	if (exists(tbox) && failed_starts(tbox) < 3) start(tbox);
-	if (exists(backup)) start(backup);
+	if (xbe_ok(tbox) && failed_starts(tbox) < 3) start(tbox);
+	if (xbe_ok(backup)) start(backup);
 	/* last resort: the old dashboard file, if it was kept next to this one */
-	if (exists("C:\\evoxdash_unleashx.xbe")) start("C:\\evoxdash_unleashx.xbe");
+	if (xbe_ok("C:\\evoxdash_unleashx.xbe")) start("C:\\evoxdash_unleashx.xbe");
 
 	screen_open(tbox);
 	say("Couldn't find TBox or the backup dashboard.", C_WHITE);
