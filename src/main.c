@@ -15,7 +15,7 @@
 #include "ui.h"
 #include "ftp.h"
 
-#define VERSION "0.8"
+#define VERSION "0.9"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -35,6 +35,7 @@ static float pos;             /* animated selection position */
 enum { VIEW_CAROUSEL, VIEW_GRID, VIEW_LIST, VIEW_COUNT };
 static int view = VIEW_CAROUSEL;
 static int video_res = RES_AUTO;
+static int pos_x = 20, pos_y = 20;   /* screen position: index into POS_NAMES, 20 = centred */
 static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 #define MAX_PATHS 32
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
@@ -87,6 +88,7 @@ static void save_state(void) {
 	if (n_games && sel < n_games) fprintf(f, "last=%s\n", games[sel].xbe);
 	fprintf(f, "view=%d\n", view);
 	fprintf(f, "video=%d\n", video_res);
+	fprintf(f, "position=%d,%d\n", pos_x - 20, pos_y - 20);
 	fprintf(f, "led=%d,%d,%d\n", led_pattern, led_c1, led_c2);
 	fclose(f);
 }
@@ -99,6 +101,14 @@ static void load_state(void) {
 			line[strcspn(line, "\r\n")] = 0;
 			if (!strncmp(line, "last=", 5)) snprintf(last_xbe, sizeof(last_xbe), "%s", line + 5);
 			else if (!strncmp(line, "view=", 5)) { view = atoi(line + 5); if (view < 0 || view >= VIEW_COUNT) view = 0; }
+			else if (!strncmp(line, "position=", 9)) {
+				int x = 0, y = 0;
+				sscanf(line + 9, "%d,%d", &x, &y);
+				if (x < -20 || x > 20) x = 0;
+				if (y < -20 || y > 20) y = 0;
+				pos_x = x + 20;
+				pos_y = y + 20;
+			}
 			else if (!strncmp(line, "video=", 6)) { video_res = atoi(line + 6); if (video_res < 0 || video_res >= RES_COUNT) video_res = 0; }
 			else if (!strncmp(line, "led=", 4)) {
 				sscanf(line + 4, "%d,%d,%d", &led_pattern, &led_c1, &led_c2);
@@ -194,7 +204,7 @@ static int loader(void *unused) {
 			if (aspect > 0.6f && aspect < 0.85f) out = surf_scale(art, COVER_W, COVER_H);
 			else {
 				/* square title images go inside a case, see make_cover */
-				int s = COVER_W - 24;
+				int s = COVER_W - 16;
 				int w = aspect >= 1 ? s : (int)(s * aspect), h = aspect >= 1 ? (int)(s / aspect) : s;
 				out = surf_scale(art, w, h);
 				if (out) out->userdata = (void *)1;   /* marks "needs a case" */
@@ -218,7 +228,35 @@ static SDL_Surface *text_surface(const char *s, int size, SDL_Color c) {
 	return fonts[size] ? TTF_RenderUTF8_Blended(fonts[size], s, c) : NULL;
 }
 
-/* an Xbox-style case: green band on top, art or the game's name below */
+/* splits a name into lines that fit width w */
+static int wrap_lines(const char *text, int size, int w, char lines[][96], int max) {
+	SDL_Color c = { 255, 255, 255, 255 };
+	char line[96] = "", word[96], tryl[200];
+	int n = 0;
+	const char *p = text;
+	while (*p && n < max) {
+		while (*p == ' ') p++;
+		int k = 0;
+		while (p[k] && p[k] != ' ' && k < 95) k++;
+		if (!k) break;
+		memcpy(word, p, k);
+		word[k] = 0;
+		p += k;
+		snprintf(tryl, sizeof(tryl), "%s%s%s", line, *line ? " " : "", word);
+		SDL_Surface *m = text_surface(tryl, size, c);
+		bool fits = m && m->w <= w;
+		if (m) SDL_FreeSurface(m);
+		if (!fits && *line) {
+			snprintf(lines[n++], 96, "%s", line);
+			snprintf(line, sizeof(line), "%s", word);
+		} else snprintf(line, sizeof(line), "%.95s", tryl);
+	}
+	if (*line && n < max) snprintf(lines[n++], 96, "%s", line);
+	return n;
+}
+
+/* a card for games without box art: the game's own title image on top, its
+   name underneath, and a thin Xbox-green line along the bottom */
 static SDL_Surface *make_case(const Game *g, SDL_Surface *art) {
 	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, COVER_W, COVER_H, 32, SDL_PIXELFORMAT_ARGB8888);
 	if (!s) return NULL;
@@ -226,61 +264,38 @@ static SDL_Surface *make_case(const Game *g, SDL_Surface *art) {
 	int pitch = s->pitch / 4;
 	for (int y = 0; y < COVER_H; y++) {
 		float t = (float)y / COVER_H;
-		Uint32 c = y < 30 ? (0xFF000000u | (int)(0x10 + 0x18 * (1 - y / 30.f)) << 16 | (int)(0x7C + 0x30 * (1 - y / 30.f)) << 8 | 0x10)
-		                  : (0xFF000000u | (int)(0x1C - 0x0C * t) << 16 | (int)(0x24 - 0x0C * t) << 8 | (int)(0x22 - 0x0C * t));
-		for (int x = 0; x < COVER_W; x++) px[y * pitch + x] = c;
+		Uint32 c = 0xFF000000u | (int)(0x22 - 0x10 * t) << 16 | (int)(0x2C - 0x12 * t) << 8 | (int)(0x28 - 0x11 * t);
+		if (y >= COVER_H - 4) c = 0xFF4FB52Eu;                         /* green line */
+		for (int x = 0; x < COVER_W; x++) {
+			bool edge = x == 0 || x == COVER_W - 1 || y == 0;
+			px[y * pitch + x] = edge && y < COVER_H - 4 ? 0xFF3A4A42u : c;
+		}
 	}
-	SDL_Color white = { 255, 255, 255, 255 }, dim = { 200, 220, 205, 255 };
-	SDL_Surface *t = text_surface("XBOX", 16, white);
-	if (t) {
-		SDL_Rect d = { (COVER_W - t->w) / 2, (30 - t->h) / 2, t->w, t->h };
-		SDL_BlitSurface(t, NULL, s, &d);
-		SDL_FreeSurface(t);
-	}
-	int y = 42;
+	SDL_Color name_col = { 225, 236, 229, 255 };
+	int top = 8, area_top, area_h;
 	if (art) {
-		SDL_Rect d = { (COVER_W - art->w) / 2, y, art->w, art->h };
+		SDL_Rect d = { (COVER_W - art->w) / 2, top + (COVER_W - 16 - art->h) / 2, art->w, art->h };
 		SDL_SetSurfaceBlendMode(art, SDL_BLENDMODE_BLEND);
 		SDL_BlitSurface(art, NULL, s, &d);
-		y += art->h + 10;
-	} else y = 90;
-	/* the name, wrapped */
-	char line[96] = "", word[96], tryl[200];
-	const char *p = g->title;
-	int lines = 0, size = art ? 14 : 20;
-	TTF_Font *dummy = NULL;
-	(void)dummy;
-	while (*p && lines < (art ? 3 : 6) && y < COVER_H - 20) {
-		while (*p == ' ') p++;
-		int n = 0;
-		while (p[n] && p[n] != ' ' && n < 95) n++;
-		memcpy(word, p, n);
-		word[n] = 0;
-		p += n;
-		snprintf(tryl, sizeof(tryl), "%s%s%s", line, *line ? " " : "", word);
-		SDL_Surface *m = text_surface(tryl, size, dim);
-		bool fits = m && m->w <= COVER_W - 20;
-		if (m) SDL_FreeSurface(m);
-		if (!fits && *line) {
-			SDL_Surface *ls = text_surface(line, size, dim);
-			if (ls) {
-				SDL_Rect d = { (COVER_W - ls->w) / 2, y, ls->w, ls->h };
-				SDL_BlitSurface(ls, NULL, s, &d);
-				y += ls->h;
-				SDL_FreeSurface(ls);
-			}
-			lines++;
-			snprintf(line, sizeof(line), "%s", word);
-		} else snprintf(line, sizeof(line), "%.95s", tryl);
+		area_top = top + COVER_W - 16 + 4;
+		area_h = COVER_H - 4 - area_top;
+	} else {
+		area_top = 10;
+		area_h = COVER_H - 24;
 	}
-	if (*line && y < COVER_H - 20) {
-		SDL_Surface *ls = text_surface(line, size, dim);
-		if (ls) {
-			SDL_Rect d = { (COVER_W - ls->w) / 2, y, ls->w > COVER_W - 10 ? COVER_W - 10 : ls->w, ls->h };
-			if (ls->w > COVER_W - 10) d.x = 5;
-			SDL_BlitSurface(ls, NULL, s, &d);
-			SDL_FreeSurface(ls);
-		}
+	/* the name, wrapped and centred in the space left */
+	int size = art ? 16 : 22;
+	char lines[6][96];
+	int n = wrap_lines(g->title, size, COVER_W - 18, lines, art ? 3 : 6);
+	int lh = (int)(size * 1.2f);
+	int y = area_top + (area_h - n * lh) / 2;
+	for (int i = 0; i < n; i++) {
+		SDL_Surface *ls = text_surface(lines[i], size, name_col);
+		if (!ls) continue;
+		SDL_Rect src = { 0, 0, ls->w > COVER_W - 12 ? COVER_W - 12 : ls->w, ls->h };
+		SDL_Rect d = { (COVER_W - src.w) / 2, y + i * lh, src.w, src.h };
+		SDL_BlitSurface(ls, &src, s, &d);
+		SDL_FreeSurface(ls);
 	}
 	return s;
 }
@@ -631,6 +646,15 @@ static void act_restart_tbox(int v) {
 static char video_line[64];
 static void video_changed(int v) { (void)v; save_state(); }
 
+/* -40 .. +40 in steps of 2 */
+static char pos_text[41][8];
+static const char *POS_NAMES[41];
+static void position_changed(int v) {
+	(void)v;
+	gfx_set_offset((pos_x - 20) * 2, (pos_y - 20) * 2);
+	save_state();
+}
+
 static void act_video(int v) {
 	(void)v;
 	Menu *m = menu_push("Video");
@@ -639,6 +663,17 @@ static void act_video(int v) {
 	snprintf(video_line, sizeof(video_line), "Showing now: %s", gfx_mode_name());
 	menu_text(m, video_line, "Widescreen comes from your Xbox's video settings; 720p and 1080i are always widescreen.");
 	menu_action(m, "Restart TBox to switch", act_restart_tbox, 0, NULL);
+	if (gfx_fast()) {
+		if (!POS_NAMES[0])
+			for (int i = 0; i < 41; i++) {
+				int d = (i - 20) * 2;
+				snprintf(pos_text[i], sizeof(pos_text[i]), d ? "%+d" : "Centre", d);
+				POS_NAMES[i] = pos_text[i];
+			}
+		menu_header(m, "Picture position");
+		menu_enum(m, "Left / right", &pos_x, POS_NAMES, 41, position_changed, "Moves the whole picture, if your TV or scaler cuts off one side.");
+		menu_enum(m, "Up / down", &pos_y, POS_NAMES, 41, position_changed, "Moves the whole picture up or down.");
+	}
 }
 
 static void act_light(int v) {
@@ -835,6 +870,7 @@ int main(void) {
 	if (ftp_on) ftp_begin();
 	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
+	gfx_set_offset((pos_x - 20) * 2, (pos_y - 20) * 2);
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();
 	if (led_pattern != LED_DEFAULT) led_apply();

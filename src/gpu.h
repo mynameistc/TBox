@@ -11,7 +11,8 @@ typedef struct GpuTex GpuTex;
 /* out_w/out_h: the video mode already set with XVideoSetMode; bpp 16 or 32 */
 bool gpu_init(int out_w, int out_h, int bpp);
 void gpu_frame_end(void);
-void gpu_shutdown(void);       /* show what was drawn at the next vblank, start the next frame */
+void gpu_shutdown(void);
+void gpu_set_offset(float x, float y);   /* moves the whole picture, in pixels */       /* show what was drawn at the next vblank, start the next frame */
 
 GpuTex *gpu_tex_create(SDL_Surface *s);   /* any format; copied into video memory */
 void gpu_tex_free(GpuTex *t);             /* freed once the GPU is done with it */

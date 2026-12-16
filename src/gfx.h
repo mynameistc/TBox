@@ -23,7 +23,8 @@ typedef struct Tex Tex;
 /* software: SDL's software renderer on the CPU (the fallback); otherwise the GPU */
 bool gfx_init(int res, bool software);
 bool gfx_fast(void);
-void gfx_shutdown(void);            /* before starting another program */                 /* true on the GPU: no need for shortcuts like snapshots */
+void gfx_shutdown(void);
+void gfx_set_offset(int x, int y);   /* screen position, in layout units */            /* before starting another program */                 /* true on the GPU: no need for shortcuts like snapshots */
 const char *gfx_mode_name(void);   /* "1080i", "720p", "480p" ... */
 void gfx_present(void);
 void gfx_clear(void);

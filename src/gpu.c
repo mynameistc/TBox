@@ -21,6 +21,9 @@ struct GpuTex {
 static int out_w, out_h;
 static GpuTex *white;
 static GpuTex *bound;
+static float off_x, off_y;
+
+void gpu_set_offset(float x, float y) { off_x = x; off_y = y; }
 
 /* textures freed during a frame are released after the GPU finishes it */
 #define MAX_DEFER 512
@@ -75,7 +78,7 @@ static void frame_state(void) {
 	   pixels here, so 1,1,0,0), c[97] = the 1,1 the shader uses for z and w */
 	p = pb_begin();
 	p = pb_push1(p, NV20_TCL_PRIMITIVE_3D_VP_UPLOAD_CONST_ID, 96);
-	float c0[4] = { 1, 1, 0, 0 }, c1[4] = { 1, 1, 0, 0 };
+	float c0[4] = { 1, 1, off_x, off_y }, c1[4] = { 1, 1, 0, 0 };
 	pb_push(p++, NV20_TCL_PRIMITIVE_3D_VP_UPLOAD_CONST_X, 4);
 	memcpy(p, c0, 16);
 	p += 4;

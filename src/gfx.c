@@ -180,6 +180,8 @@ void gfx_tex_blend(Tex *t, bool blend) { if (t) t->blend = blend; }
 
 void gfx_shutdown(void) { if (use_gpu) gpu_shutdown(); }
 
+void gfx_set_offset(int x, int y) { if (use_gpu) gpu_set_offset(x * sx, y * sy); }
+
 /* draws t at layout position and size, tinted */
 static void draw_tex(Tex *t, float x, float y, float w, float h, rgba c) {
 	if (!t || w <= 0 || h <= 0) return;

@@ -12,6 +12,8 @@ A cover-art game launcher for the original Xbox, in the style of TCube and TStat
 
 TBox draws with the Xbox's graphics chip, swapping in each frame at the TV's refresh so there's no tearing. By default it uses 720p if your Xbox's video settings allow it, otherwise 480. 1080i is available in **Menu → Video** (it uses 16-bit colour so everything fits in the Xbox's memory); choose **Restart TBox to switch**.
 
+If the picture is cut off on one side, move it with **Menu → Video → Picture position**.
+
 If the picture doesn't work, add `renderer=software` to `tbox.cfg` (over FTP) to go back to the slower CPU drawing.
 
 ## FTP
@@ -38,7 +40,7 @@ For each game, TBox uses the first of these it finds:
 
 1. Art in the game's folder: `_resources\artwork\poster.jpg` (XBMC4Gamers), `cover`, `poster`, `folder` or `boxart` (`.jpg` or `.png`), or `default.tbn`.
 2. TBox's own `covers` folder, named by title ID (`4D530004.jpg`) or by the game's name.
-3. The title image built into the game's `default.xbe`, shown on an Xbox-style case.
+3. The title image built into the game's `default.xbe`, shown on a card with the game's name.
 
 ## Controls
 
