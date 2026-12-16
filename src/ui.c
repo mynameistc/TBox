@@ -168,18 +168,18 @@ float hint(float x, float y, unsigned btn, const char *label) {
 		hq[nhq].y = y;
 		nhq++;
 	}
-	return x + glyph_w(btn) + 7 + text_width(label, 16) + 26;
+	return x + glyph_w(btn) + 7 + text_width(label, 16) + 20;
 }
 
 void hints_flush(float center_x) {
 	float w = 0;
-	for (int i = 0; i < nhq; i++) w += glyph_w(hq[i].btn) + 7 + text_width(hq[i].label, 16) + (i ? 26 : 0);
+	for (int i = 0; i < nhq; i++) w += glyph_w(hq[i].btn) + 7 + text_width(hq[i].label, 16) + (i ? 20 : 0);
 	float x = center_x - w / 2;
 	for (int i = 0; i < nhq; i++) {
 		button_glyph(x, hq[i].y, hq[i].btn, 255);
 		x += glyph_w(hq[i].btn) + 7;
 		text_draw(x, hq[i].y + 2, hq[i].label, 16, C_TEXT, ALIGN_LEFT);
-		x += text_width(hq[i].label, 16) + 26;
+		x += text_width(hq[i].label, 16) + 20;
 	}
 	nhq = 0;
 }

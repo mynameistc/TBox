@@ -19,7 +19,7 @@
 #include "files.h"
 #include "xsys.h"
 
-#define VERSION "0.21"
+#define VERSION "0.22"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -406,11 +406,14 @@ static void draw_top(void) {
 	int h = t.wHour % 12;
 	snprintf(clock, sizeof(clock), "%d:%02d %s", h ? h : 12, t.wMinute, t.wHour < 12 ? "AM" : "PM");
 	text_draw(28, 18, clock, 18, C_TEXT_DIM, ALIGN_LEFT);
-	if (ftp_on && ftp_ready() && ftp_listening()) {
+	{
 		float cw = text_width(clock, 18);
 		char f[48];
-		snprintf(f, sizeof(f), "FTP %s", ftp_status());
-		text_draw(28 + cw + 14, 21, f, 14, ftp_clients() ? C_ACCENT : 0x7F9486FFu, ALIGN_LEFT);
+		if (ftp_on && ftp_ready() && ftp_listening()) {
+			snprintf(f, sizeof(f), "FTP %s", ftp_status());
+			text_draw(28 + cw + 14, 21, f, 14, ftp_clients() ? C_ACCENT : 0x7F9486FFu, ALIGN_LEFT);
+		} else if (ftp_on) text_draw(28 + cw + 14, 21, "FTP starting...", 14, 0x7F9486FFu, ALIGN_LEFT);
+		else text_draw(28 + cw + 14, 21, "FTP off", 14, 0x5E6B63FFu, ALIGN_LEFT);
 	}
 	if (artdl_busy()) {
 		int d, t, fo;
@@ -526,12 +529,13 @@ static void draw_hints_list(void) {
 	if (mode == MODE_MENU) { menu_hints(x, y); return; }
 	if (mode == MODE_FILES) { files_hints(x, y); return; }
 	if (mode == MODE_MESSAGE || mode == MODE_CREDITS) { hint(x, y, BTN_B, "Close"); return; }
-	if (!n_games) { hint(x, y, BTN_START, "Menu"); return; }
+	if (!n_games) { x = hint(x, y, BTN_START, "Menu"); hint(x, y, BTN_BACK, "FTP"); return; }
 	x = hint(x, y, BTN_A, "Select");
 	x = hint(x, y, BTN_Y, VIEW_NAMES[(view + 1) % VIEW_COUNT]);
 	x = hint(x, y, BTN_X, "Random");
 	x = hint(x, y, BTN_LR, "Letter");
-	hint(x, y, BTN_START, "Menu");
+	x = hint(x, y, BTN_START, "Menu");
+	hint(x, y, BTN_BACK, "FTP");
 }
 
 static void draw_hints(void) {
@@ -1322,6 +1326,7 @@ int main(void) {
 			break;
 		default: {
 			if (in.down & BTN_START) { open_main_menu(); break; }
+			if (in.down & BTN_BACK) { ftp_on = !ftp_on; ftp_changed(0); }   /* quick FTP on/off */
 			if (!n_games) break;
 			if (in.down & BTN_A) { mode = MODE_PROMPT; prompt_t = 0; break; }
 			if (in.down & BTN_Y) { view = (view + 1) % VIEW_COUNT; hl_ready = false; save_state(); }

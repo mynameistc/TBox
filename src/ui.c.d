@@ -71,7 +71,8 @@
   /home/claude/nxdk/lib/sdl/SDL2/include/SDL_system.h \
   /home/claude/nxdk/lib/sdl/SDL2/include/SDL_timer.h \
   /home/claude/nxdk/lib/sdl/SDL2/include/SDL_version.h \
-  /home/claude/nxdk/lib/pdclib/include/stdbool.h
+  /home/claude/nxdk/lib/pdclib/include/stdbool.h \
+  /home/claude/tbox/src/icons_data.h
 /home/claude/tbox/src/ui.h:
 /home/claude/tbox/src/gfx.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL.h:
@@ -146,3 +147,4 @@
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL_timer.h:
 /home/claude/nxdk/lib/sdl/SDL2/include/SDL_version.h:
 /home/claude/nxdk/lib/pdclib/include/stdbool.h:
+/home/claude/tbox/src/icons_data.h:
