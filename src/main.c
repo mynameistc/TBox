@@ -13,8 +13,9 @@
 #include "gfx.h"
 #include "games.h"
 #include "ui.h"
+#include "ftp.h"
 
-#define VERSION "0.3"
+#define VERSION "0.4"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -37,6 +38,8 @@ static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 #define MAX_PATHS 32
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
 static int n_paths;
+static int ftp_on = 1;
+static char ftp_user[64] = "xbox", ftp_pass[64] = "xbox";
 static char last_xbe[300];
 
 /* ---- the power button's light ----
@@ -109,6 +112,9 @@ static void load_state(void) {
 			line[strcspn(line, "\r\n")] = 0;
 			if (!strncmp(line, "path=", 5) && line[5] && n_paths < MAX_PATHS)
 				snprintf(paths[n_paths++], sizeof(paths[0]), "%s", line + 5);
+			else if (!strncmp(line, "ftp=", 4)) ftp_on = atoi(line + 4) != 0;
+			else if (!strncmp(line, "ftp_user=", 9) && line[9]) snprintf(ftp_user, sizeof(ftp_user), "%s", line + 9);
+			else if (!strncmp(line, "ftp_pass=", 9) && line[9]) snprintf(ftp_pass, sizeof(ftp_pass), "%s", line + 9);
 		}
 		fclose(f);
 	}
@@ -127,7 +133,7 @@ static void save_paths(void) {
 		char line[400];
 		if (keep)
 			while (fgets(line, sizeof(line), f)) {
-				if (!strncmp(line, "path=", 5)) continue;
+				if (!strncmp(line, "path=", 5) || !strncmp(line, "ftp=", 4)) continue;
 				size_t l = strlen(line);
 				if (kn + l <= (size_t)sz) { memcpy(keep + kn, line, l); kn += l; }
 			}
@@ -140,6 +146,7 @@ static void save_paths(void) {
 			if (keep[kn - 1] != '\n') fputc('\n', f);
 		}
 		for (int i = 0; i < n_paths; i++) fprintf(f, "path=%s\n", paths[i]);
+		fprintf(f, "ftp=%d\n", ftp_on);
 		fclose(f);
 	}
 	free(keep);
@@ -355,6 +362,12 @@ static void draw_top(void) {
 	int h = t.wHour % 12;
 	snprintf(clock, sizeof(clock), "%d:%02d %s", h ? h : 12, t.wMinute, t.wHour < 12 ? "AM" : "PM");
 	text_draw(28, 18, clock, 18, C_TEXT_DIM, ALIGN_LEFT);
+	if (ftp_on && ftp_ready()) {
+		float cw = text_width(clock, 18);
+		char f[48];
+		snprintf(f, sizeof(f), "FTP %s", ftp_status());
+		text_draw(28 + cw + 14, 21, f, 14, ftp_clients() ? C_ACCENT : 0x7F9486FFu, ALIGN_LEFT);
+	}
 	float tw = text_width("Box", 26) + text_width("T", 26);
 	text_draw(SCREEN_W / 2 - tw / 2, 12, "T", 26, C_ACCENT, ALIGN_LEFT);
 	text_draw(SCREEN_W / 2 - tw / 2 + text_width("T", 26), 12, "Box", 26, C_TEXT, ALIGN_LEFT);
@@ -574,6 +587,31 @@ static void act_view(int v) { (void)v; save_state(); }
 static void act_apps(int v);
 static void act_credits(int v) { (void)v; menu_close_all(); mode = MODE_CREDITS; }
 
+static char ftp_line[96], ftp_hint[160];
+static bool ftp_started;
+static void ftp_begin(void) {
+	if (ftp_started) return;
+	ftp_started = true;
+	ftp_start(ftp_user, ftp_pass);
+}
+static void ftp_changed(int v) {
+	(void)v;
+	save_paths();
+	if (ftp_on) ftp_begin();
+}
+
+static void act_ftp(int v) {
+	(void)v;
+	Menu *m = menu_push("FTP");
+	menu_toggle(m, "FTP server", &ftp_on, ftp_changed, "Turning it off takes effect the next time TBox starts.");
+	snprintf(ftp_line, sizeof(ftp_line), "Address: %s", ftp_status());
+	snprintf(ftp_hint, sizeof(ftp_hint), "Connect from your PC with FileZilla or WinSCP to %s, port 21.", ftp_status());
+	menu_text(m, ftp_line, ftp_hint);
+	snprintf(ftp_line + 48, 48, "User %s, password %s", ftp_user, ftp_pass);
+	menu_text(m, ftp_line + 48, "Change these with ftp_user= and ftp_pass= lines in tbox.cfg.");
+	menu_text(m, "/C, /E, /F ... are your drives", "Each drive shows as a folder at the top level.");
+}
+
 static void act_light(int v) {
 	(void)v;
 	Menu *m = menu_push("Power light");
@@ -596,6 +634,7 @@ static void open_main_menu(void) {
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
 	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
 	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
+	menu_action(m, "FTP", act_ftp, 0, "Copy games and files from your PC over the network.");
 	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
 	menu_action(m, "Credits", act_credits, 0, NULL);
 	menu_header(m, "Power");
@@ -765,6 +804,7 @@ int main(void) {
 	drives_mount();
 	load_state();
 	if (led_pattern != LED_DEFAULT) led_apply();
+	if (ftp_on) ftp_begin();
 
 	load_lock = SDL_CreateMutex();
 	load_cond = SDL_CreateCond();

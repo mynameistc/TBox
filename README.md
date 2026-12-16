@@ -8,6 +8,16 @@ A cover-art game launcher for the original Xbox, in the style of TCube and TStat
 2. FTP the `TBox` folder to your Xbox, for example to `E:\Apps\TBox`.
 3. Start `default.xbe` in that folder from your dashboard.
 
+## FTP
+
+TBox runs an FTP server while it's open, using the network settings saved on your Xbox (or DHCP if there are none). The address shows at the top of the screen and in **Menu → FTP**.
+
+- Connect with FileZilla or WinSCP to that address, port 21.
+- Name `xbox`, password `xbox`. Change them with `ftp_user=` and `ftp_pass=` lines in `tbox.cfg`.
+- The top level shows your drives as folders: `/C`, `/E`, `/F` and so on.
+- You can upload, download (and resume), rename, delete, and make or remove folders.
+- Turn it off in **Menu → FTP**.
+
 ## Games
 
 TBox looks in the `Games` folder on each drive (`E:\Games`, `F:\Games`, `G:\Games` and so on). Each game is a folder with a `default.xbe` inside. Games sorted into sub-folders one level down work too, for example `F:\Games\Racing\Some Game\default.xbe`.
@@ -35,7 +45,7 @@ For each game, TBox uses the first of these it finds:
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Game folders, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+The menu has the view, Game folders, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
 
 ## Building
 
