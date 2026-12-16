@@ -14,8 +14,9 @@
 #include "games.h"
 #include "ui.h"
 #include "ftp.h"
+#include "artdl.h"
 
-#define VERSION "0.9"
+#define VERSION "0.10"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -42,6 +43,8 @@ static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
 static int n_paths;
 static int ftp_on = 1;
 static bool software_render;
+static int auto_art = 1;
+static bool art_checked;
 static char ftp_user[64] = "xbox", ftp_pass[64] = "xbox";
 static char last_xbe[300];
 
@@ -127,6 +130,7 @@ static void load_state(void) {
 			if (!strncmp(line, "path=", 5) && line[5] && n_paths < MAX_PATHS)
 				snprintf(paths[n_paths++], sizeof(paths[0]), "%s", line + 5);
 			else if (!strncmp(line, "ftp=", 4)) ftp_on = atoi(line + 4) != 0;
+			else if (!strncmp(line, "boxart=", 7)) auto_art = atoi(line + 7) != 0;
 			else if (!strncmp(line, "renderer=", 9)) software_render = !strncmp(line + 9, "software", 8);
 			else if (!strncmp(line, "ftp_user=", 9) && line[9]) snprintf(ftp_user, sizeof(ftp_user), "%s", line + 9);
 			else if (!strncmp(line, "ftp_pass=", 9) && line[9]) snprintf(ftp_pass, sizeof(ftp_pass), "%s", line + 9);
@@ -148,7 +152,7 @@ static void save_paths(void) {
 		char line[400];
 		if (keep)
 			while (fgets(line, sizeof(line), f)) {
-				if (!strncmp(line, "path=", 5) || !strncmp(line, "ftp=", 4)) continue;
+				if (!strncmp(line, "path=", 5) || !strncmp(line, "ftp=", 4) || !strncmp(line, "boxart=", 7)) continue;
 				size_t l = strlen(line);
 				if (kn + l <= (size_t)sz) { memcpy(keep + kn, line, l); kn += l; }
 			}
@@ -162,6 +166,7 @@ static void save_paths(void) {
 		}
 		for (int i = 0; i < n_paths; i++) fprintf(f, "path=%s\n", paths[i]);
 		fprintf(f, "ftp=%d\n", ftp_on);
+		fprintf(f, "boxart=%d\n", auto_art);
 		fclose(f);
 	}
 	free(keep);
@@ -382,11 +387,18 @@ static void draw_top(void) {
 	int h = t.wHour % 12;
 	snprintf(clock, sizeof(clock), "%d:%02d %s", h ? h : 12, t.wMinute, t.wHour < 12 ? "AM" : "PM");
 	text_draw(28, 18, clock, 18, C_TEXT_DIM, ALIGN_LEFT);
-	if (ftp_on && ftp_ready()) {
+	if (ftp_on && ftp_ready() && ftp_listening()) {
 		float cw = text_width(clock, 18);
 		char f[48];
 		snprintf(f, sizeof(f), "FTP %s", ftp_status());
 		text_draw(28 + cw + 14, 21, f, 14, ftp_clients() ? C_ACCENT : 0x7F9486FFu, ALIGN_LEFT);
+	}
+	if (artdl_busy()) {
+		int d, t, fo;
+		artdl_progress(&d, &t, &fo);
+		char b[48];
+		snprintf(b, sizeof(b), "Box art %d / %d", d, t);
+		text_draw(SCREEN_W - 28, 44, b, 14, 0x7F9486FFu, ALIGN_RIGHT);
 	}
 	float tw = text_width("Box", 26) + text_width("T", 26);
 	text_draw(SCREEN_W / 2 - tw / 2, 12, "T", 26, C_ACCENT, ALIGN_LEFT);
@@ -550,9 +562,11 @@ static const char *const CREDITS[] = {
 	"SDL2, SDL2_image and SDL2_ttf (Sam Lantinga and contributors, zlib licence)",
 	"FreeType, libpng, libjpeg-turbo and zlib",
 	"Liberation Sans font (SIL Open Font License 1.1)",
+	"mbedTLS (Apache License 2.0)",
 	"",
 	"#Art",
-	"Covers come from your own files, or from the title image inside each game.",
+	"Your own files first, then covers from the xemu project's xdb database",
+	"(collected from MobyGames), then the title image inside each game.",
 };
 
 static void draw_credits(void) {
@@ -607,16 +621,17 @@ static void act_apps(int v);
 static void act_credits(int v) { (void)v; menu_close_all(); mode = MODE_CREDITS; }
 
 static char ftp_line[96], ftp_hint[160];
-static bool ftp_started;
-static void ftp_begin(void) {
-	if (ftp_started) return;
-	ftp_started = true;
-	ftp_start(ftp_user, ftp_pass);
+/* the network always starts (box art needs it); the FTP server only if it's on */
+static bool net_started;
+static void net_begin(void) {
+	if (net_started) return;
+	net_started = true;
+	ftp_start(ftp_user, ftp_pass, ftp_on);
 }
 static void ftp_changed(int v) {
 	(void)v;
 	save_paths();
-	if (ftp_on) ftp_begin();
+	if (ftp_on) ftp_listen();
 }
 
 static void act_ftp(int v) {
@@ -676,6 +691,67 @@ static void act_video(int v) {
 	}
 }
 
+/* ---- box art ---- */
+
+static char art_line[96];
+
+/* starts downloading art for every game that has none; force = even if it was
+   checked already this session */
+static void art_fetch_missing(void) {
+	if (artdl_busy() || !n_games || !ftp_ready()) return;
+	unsigned *ids = malloc(n_games * sizeof(unsigned));
+	if (!ids) return;
+	int n = 0;
+	for (int i = 0; i < n_games; i++) {
+		if (!games[i].title_id || game_has_art_file(&games[i], COVERS_DIR)) continue;
+		bool dup = false;
+		for (int k = 0; k < n; k++) if (ids[k] == games[i].title_id) dup = true;
+		if (!dup) ids[n++] = games[i].title_id;
+	}
+	if (n) artdl_start(ids, n, COVERS_DIR);
+	free(ids);
+}
+
+/* covers that just arrived replace the cards on screen */
+static void art_update(void) {
+	if (auto_art && !art_checked && n_games && ftp_ready()) {
+		art_checked = true;
+		art_fetch_missing();
+	}
+	unsigned got[32];
+	int n = artdl_take_finished(got, 32);
+	for (int k = 0; k < n; k++)
+		for (int i = 0; i < n_games; i++)
+			if (games[i].title_id == got[k] && covers[i].tried) cover_free(i);
+}
+
+static void act_art_now(int v) {
+	(void)v;
+	if (!ftp_ready()) { snprintf(message, sizeof(message), "The network isn't connected (%s).", ftp_status()); menu_close_all(); mode = MODE_MESSAGE; return; }
+	if (artdl_busy()) { snprintf(message, sizeof(message), "Box art is already downloading."); menu_close_all(); mode = MODE_MESSAGE; return; }
+	art_fetch_missing();
+	snprintf(message, sizeof(message), artdl_busy() ? "Downloading box art. Covers appear as they arrive; you can keep using TBox."
+	                                                : "Every game already has box art, or has no title ID to look up.");
+	menu_close_all();
+	mode = MODE_MESSAGE;
+}
+
+static void art_changed(int v) { (void)v; save_paths(); }
+
+static void act_art(int v) {
+	(void)v;
+	Menu *m = menu_push("Box art");
+	menu_toggle(m, "Download missing box art", &auto_art, art_changed,
+	            "When TBox starts, it fetches covers for games that have none, from the xemu project's open Xbox database.");
+	menu_action(m, "Download box art now", act_art_now, 0, "Looks up every game without a cover, by title ID.");
+	int d, t, f;
+	artdl_progress(&d, &t, &f);
+	if (artdl_busy()) snprintf(art_line, sizeof(art_line), "Downloading: %d of %d", d, t);
+	else if (t) snprintf(art_line, sizeof(art_line), "Last time: found %d of %d", f, t);
+	else snprintf(art_line, sizeof(art_line), "Covers are saved in TBox's covers folder");
+	menu_text(m, art_line, "Saved as <title ID>.jpg in the covers folder next to TBox. Your own art in a game's folder always comes first.");
+}
+
 static void act_light(int v) {
 	(void)v;
 	Menu *m = menu_push("Power light");
@@ -698,6 +774,7 @@ static void open_main_menu(void) {
 	menu_action(m, "Apps", act_apps, 0, "Programs in Apps, Dashboards and Emulators folders.");
 	menu_action(m, "Game folders", act_folders, 0, "Add or remove folders TBox looks in for games.");
 	menu_action(m, "Look for games again", act_rescan, 0, "Scans the Games folders on every drive.");
+	menu_action(m, "Box art", act_art, 0, "Download covers for your games.");
 	menu_action(m, "Video", act_video, 0, "Resolution: 480, 720p or 1080i.");
 	menu_action(m, "FTP", act_ftp, 0, "Copy games and files from your PC over the network.");
 	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
@@ -828,7 +905,7 @@ static void act_folder_pick(int item) {
 }
 
 static void scan(void);
-static void act_rescan(int v) { (void)v; menu_close_all(); mode = MODE_BROWSE; scan(); }
+static void act_rescan(int v) { (void)v; menu_close_all(); mode = MODE_BROWSE; scan(); art_checked = false; }
 
 static void scan(void) {
 	/* stay on the same game after a rescan */
@@ -867,7 +944,7 @@ int main(void) {
 	/* drives and FTP first: if the picture ever fails, tbox.cfg can still be
 	   fixed over FTP */
 	drives_mount();
-	if (ftp_on) ftp_begin();
+	net_begin();
 	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
 	gfx_set_offset((pos_x - 20) * 2, (pos_y - 20) * 2);
@@ -891,6 +968,7 @@ int main(void) {
 		Input in;
 		pad_read(&in);
 		covers_update();
+		art_update();
 
 		switch (mode) {
 		case MODE_MENU:

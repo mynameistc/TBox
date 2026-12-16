@@ -42,6 +42,10 @@ For each game, TBox uses the first of these it finds:
 2. TBox's own `covers` folder, named by title ID (`4D530004.jpg`) or by the game's name.
 3. The title image built into the game's `default.xbe`, shown on a card with the game's name.
 
+### Downloading box art
+
+When TBox starts, it looks up every game without a cover by its title ID in the [xemu project's open Xbox database](https://github.com/xemu-project/xdb) and downloads the front cover over the network into the `covers` folder (as `<title ID>.jpg`). Covers appear as they arrive, and the progress shows at the top right. Turn it off, or run it again, in **Menu → Box art**.
+
 ## Controls
 
 | Button | Games | Start screen |
@@ -53,7 +57,7 @@ For each game, TBox uses the first of these it finds:
 | L / R triggers | Previous / next letter | |
 | Start | Menu | |
 
-The menu has the view, Game folders, Video, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
+The menu has the view, Box art, Game folders, Video, FTP, Power light (pattern and colors for the light around the power button: green, red, orange or off; solid, flashing, alternating or cycling), Apps (programs in `Apps`, `Applications`, `Dashboards` and `Emulators` folders), a rescan, credits, and Exit to dashboard, Restart and Turn off.
 
 ## Building
 
@@ -71,3 +75,5 @@ make
 - SDL2, SDL2_image and SDL2_ttf by Sam Lantinga and contributors (zlib licence).
 - FreeType, libpng, libjpeg-turbo and zlib.
 - Liberation Sans font (SIL Open Font License 1.1), see `licenses`.
+- mbedTLS (Apache License 2.0), for downloading box art over HTTPS, see `licenses`.
+- Box art from the xemu project's xdb database, which collected it from MobyGames.

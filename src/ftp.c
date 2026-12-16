@@ -22,6 +22,7 @@ extern struct netif *g_pnetif;
 
 static char ftp_user[64] = "xbox", ftp_pass[64] = "xbox";
 static volatile int state;      /* 0 starting, 1 ready, -1 no network */
+static volatile bool want_listen, listening;
 static char ip_text[32] = "";
 static SDL_atomic_t n_clients;
 
@@ -486,6 +487,8 @@ static int server_thread(void *unused) {
 	for (int i = 0; i < 120 && ip4_addr_isany_val(*netif_ip4_addr(g_pnetif)); i++) SDL_Delay(500);
 	if (ip4_addr_isany_val(*netif_ip4_addr(g_pnetif))) { state = -1; return 0; }
 	snprintf(ip_text, sizeof(ip_text), "%s", ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
+	state = 1;    /* the network is up; the server itself waits until it's wanted */
+	while (!want_listen) SDL_Delay(250);
 
 	int ls = socket(AF_INET, SOCK_STREAM, 0);
 	struct sockaddr_in a;
@@ -495,8 +498,8 @@ static int server_thread(void *unused) {
 	a.sin_port = htons(21);
 	int yes = 1;
 	setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-	if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0) { state = -1; return 0; }
-	state = 1;
+	if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(ls, 4) < 0) { listening = false; return 0; }
+	listening = true;
 	for (;;) {
 		struct sockaddr_in peer;
 		socklen_t pl = sizeof(peer);
@@ -524,9 +527,13 @@ static int server_thread(void *unused) {
 	return 0;
 }
 
-void ftp_start(const char *user, const char *pass) {
+void ftp_start(const char *user, const char *pass, bool listen_now) {
 	if (user && *user) snprintf(ftp_user, sizeof(ftp_user), "%s", user);
 	if (pass && *pass) snprintf(ftp_pass, sizeof(ftp_pass), "%s", pass);
+	want_listen = listen_now;
 	SDL_Thread *t = SDL_CreateThread(server_thread, "ftp", NULL);
 	if (t) SDL_DetachThread(t);
 }
+
+void ftp_listen(void) { want_listen = true; }
+bool ftp_listening(void) { return listening; }

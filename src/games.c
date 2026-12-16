@@ -343,6 +343,38 @@ static SDL_Surface *try_image(const char *base) {
 	return NULL;
 }
 
+static bool any_image(const char *base) {
+	static const char *const ext[] = { ".jpg", ".png", ".jpeg", ".bmp" };
+	char p[320];
+	for (int i = 0; i < 4; i++) {
+		snprintf(p, sizeof(p), "%s%s", base, ext[i]);
+		if (file_exists(p)) return true;
+	}
+	return false;
+}
+
+bool game_has_art_file(const Game *g, const char *covers_dir) {
+	char p[320];
+	static const char *const local[] = {
+		"_resources\\artwork\\poster", "_resources\\artwork\\cover", "cover", "poster", "folder", "boxart",
+	};
+	for (int i = 0; i < 6; i++) {
+		snprintf(p, sizeof(p), "%s\\%s", g->dir, local[i]);
+		if (any_image(p)) return true;
+	}
+	snprintf(p, sizeof(p), "%s\\default.tbn", g->dir);
+	if (file_exists(p)) return true;
+	if (covers_dir && *covers_dir) {
+		if (g->title_id) {
+			snprintf(p, sizeof(p), "%s\\%08X", covers_dir, g->title_id);
+			if (any_image(p)) return true;
+		}
+		snprintf(p, sizeof(p), "%s\\%s", covers_dir, g->title);
+		if (any_image(p)) return true;
+	}
+	return false;
+}
+
 SDL_Surface *game_art(const Game *g, const char *covers_dir) {
 	char p[320];
 	SDL_Surface *s;

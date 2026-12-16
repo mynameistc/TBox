@@ -22,3 +22,5 @@ int apps_scan(Game **out);
 /* cover art for a game: artwork files in its folder, TBox's covers folder,
    then the title image inside the XBE */
 SDL_Surface *game_art(const Game *g, const char *covers_dir);
+/* true if the game has box art as a file (not just the XBE's title image) */
+bool game_has_art_file(const Game *g, const char *covers_dir);
