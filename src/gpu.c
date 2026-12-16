@@ -105,7 +105,8 @@ static void frame_begin(void) {
 	pb_wait_for_vbl();
 	pb_reset();
 	pb_target_back_buffer();
-	pb_erase_depth_stencil_buffer(0, 0, out_w, out_h);
+	/* no depth clear: TBox never uses the depth buffer, and with 16-bit
+	   colour (1080i) clearing it trips the GPU's "zeta buffer limit" error */
 	pb_fill(0, 0, out_w, out_h, 0xff000000);
 	frame_state();
 }

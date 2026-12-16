@@ -16,11 +16,12 @@
 #include "ftp.h"
 #include "artdl.h"
 
-#define VERSION "0.10"
+#define VERSION "0.11"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
 #define COVERS_DIR "D:\\covers"
+#define BOOT_FILE "D:\\tbox_starting.txt"
 
 extern unsigned char font_ttf[];
 extern unsigned int font_ttf_len;
@@ -945,6 +946,15 @@ int main(void) {
 	   fixed over FTP */
 	drives_mount();
 	net_begin();
+	/* if the last start never got its picture up, fall back: first to the
+	   automatic video mode, then to the software renderer */
+	int failed_starts = 0;
+	FILE *bf = fopen(BOOT_FILE, "r");
+	if (bf) { if (fscanf(bf, "%d", &failed_starts) != 1) failed_starts = 1; fclose(bf); }
+	if (failed_starts >= 1) video_res = RES_AUTO;
+	if (failed_starts >= 2) software_render = true;
+	bf = fopen(BOOT_FILE, "w");
+	if (bf) { fprintf(bf, "%d\n", failed_starts + 1); fclose(bf); }
 	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
 	gfx_set_offset((pos_x - 20) * 2, (pos_y - 20) * 2);
@@ -1054,6 +1064,8 @@ int main(void) {
 		} else if (mode == MODE_PROMPT) draw_prompt();
 		draw_hints();
 		gfx_present();
+		/* the picture works: this start counts as a good one */
+		if (anim == 90) { DeleteFileA(BOOT_FILE); if (failed_starts) save_state(); }
 	}
 	return 0;
 }
