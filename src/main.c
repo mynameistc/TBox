@@ -829,13 +829,15 @@ static void scan(void) {
 
 int main(void) {
 	load_state();
+	/* drives and FTP first: if the picture ever fails, tbox.cfg can still be
+	   fixed over FTP */
+	drives_mount();
+	if (ftp_on) ftp_begin();
 	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();
-	drives_mount();
 	if (led_pattern != LED_DEFAULT) led_apply();
-	if (ftp_on) ftp_begin();
 
 	load_lock = SDL_CreateMutex();
 	load_cond = SDL_CreateCond();
