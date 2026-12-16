@@ -24,6 +24,7 @@ typedef struct Tex Tex;
 bool gfx_init(int res, bool software);
 bool gfx_fast(void);
 void gfx_shutdown(void);
+void gfx_trim(void);   /* frees cached text and shapes not in use this frame */
 void gfx_set_offset(int x, int y);   /* screen position, in layout units */            /* before starting another program */                 /* true on the GPU: no need for shortcuts like snapshots */
 const char *gfx_mode_name(void);   /* "1080i", "720p", "480p" ... */
 void gfx_present(void);

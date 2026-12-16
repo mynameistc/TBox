@@ -16,6 +16,7 @@ void gpu_set_offset(float x, float y);   /* moves the whole picture, in pixels *
 
 GpuTex *gpu_tex_create(SDL_Surface *s);   /* any format; copied into video memory */
 void gpu_tex_free(GpuTex *t);             /* freed once the GPU is done with it */
+void gpu_tex_free_now(GpuTex *t);         /* only for textures not drawn this frame */
 int gpu_tex_w(const GpuTex *t);
 int gpu_tex_h(const GpuTex *t);
 

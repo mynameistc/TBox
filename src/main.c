@@ -16,7 +16,7 @@
 #include "ftp.h"
 #include "artdl.h"
 
-#define VERSION "0.13"
+#define VERSION "0.14"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -178,7 +178,7 @@ static void save_paths(void) {
 #define COVER_W 190
 #define COVER_H 270
 #define REFL_H 64
-#define KEEP_RANGE 16
+static int KEEP_RANGE = 16;   /* covers kept loaded each side of the selection */
 
 typedef struct {
 	Tex *tex, *refl;
@@ -957,6 +957,7 @@ int main(void) {
 	if (bf) { fprintf(bf, "%d\n", failed_starts + 1); fclose(bf); }
 	if (!gfx_init(video_res, software_render) && !gfx_init(video_res, true)) { XReboot(); return 1; }
 	if (SCREEN_W > 640) GRID_COLS = 7;
+	if (!strncmp(gfx_mode_name(), "1080", 4)) KEEP_RANGE = 10;   /* 1080i's screen buffers take a lot of the Xbox's memory */
 	gfx_set_offset((pos_x - 20) * 2, (pos_y - 20) * 2);
 	IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG);
 	pad_init();

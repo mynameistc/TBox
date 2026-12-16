@@ -162,6 +162,10 @@ void gfx_present(void) {
 	XVideoFlushFB();
 }
 
+static int trim_caches(void);
+static unsigned long text_bytes;   /* video memory held by the text cache (GPU) */
+#define TEXT_BUDGET (3u * 1024 * 1024)
+
 Tex *gfx_texture(SDL_Surface *s) {
 	if (!s) return NULL;
 	Tex *t = calloc(1, sizeof(Tex));
@@ -169,7 +173,11 @@ Tex *gfx_texture(SDL_Surface *s) {
 	t->w = s->w;
 	t->h = s->h;
 	t->blend = true;
-	if (use_gpu) t->gpu = gpu_tex_create(s);
+	if (use_gpu) {
+		t->gpu = gpu_tex_create(s);
+		/* out of video memory: drop cached text and shapes not on screen this frame, and try again */
+		if (!t->gpu && trim_caches()) t->gpu = gpu_tex_create(s);
+	}
 	else {
 		t->sw = SDL_CreateTextureFromSurface(R, s);
 		if (t->sw) SDL_SetTextureBlendMode(t->sw, SDL_BLENDMODE_BLEND);
@@ -186,6 +194,14 @@ void gfx_tex_free(Tex *t) {
 }
 
 void gfx_tex_blend(Tex *t, bool blend) { if (t) t->blend = blend; }
+
+/* for textures not drawn this frame: the memory comes back at once */
+static void tex_free_now(Tex *t) {
+	if (!t) return;
+	if (t->sw) SDL_DestroyTexture(t->sw);
+	if (t->gpu) gpu_tex_free_now(t->gpu);
+	free(t);
+}
 
 void gfx_shutdown(void) { if (use_gpu) gpu_shutdown(); }
 
@@ -337,7 +353,7 @@ void gfx_draw_snapshot(void) {
 
 #define KEY_MAX 160
 #define TEXT_CACHE 256
-typedef struct { char key[KEY_MAX]; int size; Tex *t; float w, h; unsigned last; } TE;
+typedef struct { char key[KEY_MAX]; int size; Tex *t; float w, h; unsigned last; unsigned long bytes; } TE;
 static TE tcache[TEXT_CACHE];
 static TTF_Font *fonts[160];
 
@@ -363,6 +379,8 @@ static TE *render(const char *s, int size) {
 		if (slot->last == frame_no) return NULL;
 		gfx_tex_free(slot->t);
 		slot->t = NULL;
+		text_bytes -= slot->bytes;
+		slot->bytes = 0;
 	}
 	/* on the GPU, text is drawn at the screen's own resolution */
 	TTF_Font *f = font((int)(size * sy + 0.5f));
@@ -370,9 +388,23 @@ static TE *render(const char *s, int size) {
 	SDL_Color white = { 255, 255, 255, 255 };
 	SDL_Surface *surf = TTF_RenderUTF8_Blended(f, s, white);
 	if (!surf) return NULL;
+	/* keep the text cache within its video memory budget */
+	unsigned long need = (unsigned long)((surf->w * 4 + 63) & ~63) * surf->h;
+	if (use_gpu)
+		while (text_bytes + need > TEXT_BUDGET) {
+			TE *old = NULL;
+			for (int i = 0; i < TEXT_CACHE; i++)
+				if (tcache[i].t && tcache[i].last != frame_no && (!old || tcache[i].last < old->last)) old = &tcache[i];
+			if (!old) break;
+			gfx_tex_free(old->t);
+			old->t = NULL;
+			text_bytes -= old->bytes;
+			old->bytes = 0;
+		}
 	slot->t = gfx_texture(surf);
 	slot->w = surf->w / sy;
 	slot->h = surf->h / sy;
+	if (slot->t) { slot->bytes = use_gpu ? need : 0; text_bytes += slot->bytes; }
 	SDL_FreeSurface(surf);
 	if (!slot->t) return NULL;
 	strncpy(slot->key, s, KEY_MAX - 1);
@@ -474,6 +506,28 @@ int text_draw_wrapped(float x, float y, const char *s, int size, rgba c, float m
 	if (*line && lines < max_lines) { text_draw_fit(x, y + lines * lh, line, size, c, ALIGN_LEFT, max_w); lines++; }
 	return lines;
 }
+
+/* frees cached text and shapes that weren't drawn this frame; returns how many */
+static int trim_caches(void) {
+	int n = 0;
+	for (int i = 0; i < TEXT_CACHE; i++)
+		if (tcache[i].t && tcache[i].last != frame_no) {
+			tex_free_now(tcache[i].t);
+			tcache[i].t = NULL;
+			text_bytes -= tcache[i].bytes;
+			tcache[i].bytes = 0;
+			n++;
+		}
+	for (int i = 0; i < RR_MAX; i++)
+		if (rr_cache[i].t && rr_cache[i].last != frame_no) {
+			tex_free_now(rr_cache[i].t);
+			rr_cache[i].t = NULL;
+			n++;
+		}
+	return n;
+}
+
+void gfx_trim(void) { trim_caches(); }
 
 /* ---- surfaces ---- */
 

@@ -178,6 +178,13 @@ void gpu_tex_free(GpuTex *t) {
 	free(t);
 }
 
+void gpu_tex_free_now(GpuTex *t) {
+	if (!t) return;
+	if (bound == t) bound = NULL;
+	MmFreeContiguousMemory(t->mem);
+	free(t);
+}
+
 int gpu_tex_w(const GpuTex *t) { return t ? t->w : 0; }
 int gpu_tex_h(const GpuTex *t) { return t ? t->h : 0; }
 
