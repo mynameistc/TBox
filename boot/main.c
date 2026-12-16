@@ -2,8 +2,9 @@
  *
  * Installed as the file the BIOS boots (C:\evoxdash.xbe on EvoX M8). It starts
  * TBox from its own folder, so TBox keeps its settings and covers where they
- * are. Hold B while the Xbox starts to get the backup dashboard instead; if TBox
- * can't be found, the backup starts on its own.
+ * are, with nothing shown on screen. The backup dashboard starts instead only
+ * if TBox is missing or failed to start three times in a row; TBox's menu can
+ * also open it (Power > Backup dashboard).
  *
  * Paths can be changed in C:\tboxboot.cfg:
  *   tbox=E:\Apps\TBox\default.xbe
@@ -14,10 +15,15 @@
 #include <hal/xbox.h>
 #include <windows.h>
 #include <nxdk/mount.h>
-#include <SDL.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
+
+/* the 8x16 font nxdk's debug screen uses, drawn bigger here */
+static const unsigned char FONT[] = {
+#include <font_unscii_16.h>
+};
 
 static const struct { char letter; int part; } DRIVES[] = {
 	{ 'C', 2 }, { 'E', 1 }, { 'F', 6 }, { 'G', 7 }, { 'H', 8 }, { 'I', 9 },
@@ -55,27 +61,87 @@ static void read_cfg(char *tbox, char *backup, int n) {
 	fclose(f);
 }
 
-/* true if B is held on any controller within about a second */
-static bool b_held(void) {
-	if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0) return false;
-	Uint32 until = SDL_GetTicks() + 1200;
-	bool held = false;
-	while (!held && SDL_GetTicks() < until) {
-		SDL_Event e;
-		while (SDL_PollEvent(&e)) {}
-		for (int i = 0; i < SDL_NumJoysticks(); i++) {
-			if (!SDL_IsGameController(i)) continue;
-			SDL_GameController *c = SDL_GameControllerOpen(i);
-			if (c && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B)) held = true;
-		}
-		SDL_Delay(30);
-	}
-	SDL_Quit();
-	return held;
+/* TBox writes tbox_starting.txt when it starts and deletes it once it's up;
+   the number in it counts starts that didn't get that far */
+static int failed_starts(const char *tbox) {
+	char path[320];
+	snprintf(path, sizeof(path), "%s", tbox);
+	char *slash = strrchr(path, '\\');
+	if (!slash) return 0;
+	strcpy(slash + 1, "tbox_starting.txt");
+	FILE *f = fopen(path, "r");
+	if (!f) return 0;
+	int n = 1;
+	if (fscanf(f, "%d", &n) != 1) n = 1;
+	fclose(f);
+	return n;
 }
 
+/* ---- screen ----
+ * The launcher shows its message in the same video mode TBox will use, so a
+ * scaler (like an RT4K) only has to lock onto one signal instead of switching
+ * 480 -> 1080i a second later. */
+
+static int scr_w, scr_h, scr_scale, text_y;
+
+static void screen_open(const char *tbox) {
+	/* TBox's picture setting: tbox.txt next to it, video=0 auto, 1 480, 2 720p, 3 1080i */
+	int video = 0;
+	char path[320];
+	snprintf(path, sizeof(path), "%s", tbox);
+	char *slash = strrchr(path, '\\');
+	if (slash) {
+		strcpy(slash + 1, "tbox.txt");
+		FILE *f = fopen(path, "r");
+		if (f) {
+			char line[64];
+			while (fgets(line, sizeof(line), f))
+				if (!strncmp(line, "video=", 6)) video = atoi(line + 6);
+			fclose(f);
+		}
+	}
+	static const int modes[][2] = { { 1920, 1080 }, { 1280, 720 }, { 640, 480 } };
+	int first = video == 2 ? 1 : video == 1 ? 2 : 0;
+	bool set = false;
+	for (int i = first; i < 3 && !set; i++) set = XVideoSetMode(modes[i][0], modes[i][1], 32, REFRESH_DEFAULT);
+	if (!set) XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+	VIDEO_MODE vm = XVideoGetMode();
+	scr_w = vm.width;
+	scr_h = vm.height;
+	scr_scale = scr_h >= 1080 ? 4 : scr_h >= 720 ? 3 : 2;
+	unsigned *fb = (unsigned *)XVideoGetFB();
+	for (int i = 0; i < scr_w * scr_h; i++) fb[i] = 0xFF0C120E;
+	text_y = scr_h * 2 / 5;
+}
+
+/* one centred line of text; NULL just leaves a gap */
+static void say(const char *s, unsigned colour) {
+	unsigned *fb = (unsigned *)XVideoGetFB();
+	int k = scr_scale, len = s ? (int)strlen(s) : 0;
+	int x0 = (scr_w - len * 8 * k) / 2;
+	if (x0 < 0) x0 = 0;
+	for (int i = 0; i < len; i++) {
+		const unsigned char *g = FONT + (unsigned char)s[i] * 16;
+		for (int row = 0; row < 16; row++)
+			for (int col = 0; col < 8; col++) {
+				if (!(g[row] & (0x80 >> col))) continue;
+				for (int dy = 0; dy < k; dy++) {
+					int y = text_y + row * k + dy;
+					if (y >= scr_h) continue;
+					unsigned *p = fb + y * scr_w + x0 + (i * 8 + col) * k;
+					for (int dx = 0; dx < k && x0 + (i * 8 + col) * k + dx < scr_w; dx++) p[dx] = colour;
+				}
+			}
+	}
+	text_y += 20 * k;
+	XVideoFlushFB();
+}
+
+#define C_WHITE 0xFFF2F4F2
+#define C_DIM   0xFF7F9486
+#define C_GREEN 0xFF5DC23A
+
 int main(void) {
-	XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
 	for (unsigned i = 0; i < sizeof(DRIVES) / sizeof(DRIVES[0]); i++) {
 		char root[48];
 		snprintf(root, sizeof(root), "\\Device\\Harddisk0\\Partition%d\\", DRIVES[i].part);
@@ -84,28 +150,26 @@ int main(void) {
 	char tbox[300] = "E:\\Apps\\TBox\\default.xbe", backup[300] = "E:\\Dashboards\\UnleashX\\default.xbe";
 	read_cfg(tbox, backup, sizeof(tbox));
 
-	debugPrint("\n\n   Starting TBox...\n   (hold B for the backup dashboard)\n");
-	bool want_backup = b_held();
-
 	/* an update uploaded while TBox was running waits as default.xbe.new */
 	char pending[310];
 	snprintf(pending, sizeof(pending), "%s.new", tbox);
 	if (exists(pending)) {
-		debugPrint("\n   Installing the TBox update...\n");
 		SetFileAttributesA(tbox, FILE_ATTRIBUTE_NORMAL);
 		DeleteFileA(tbox);
 		MoveFileA(pending, tbox);
 	}
-	if (!want_backup && exists(tbox)) start(tbox);
-	if (exists(backup)) {
-		debugPrint("\n   Starting the backup dashboard...\n");
-		start(backup);
-	}
+	/* TBox straight away, unless it's missing or has failed to start three times
+	   in a row (it already retries in a safer video mode, then without the GPU) */
+	if (exists(tbox) && failed_starts(tbox) < 3) start(tbox);
+	if (exists(backup)) start(backup);
 	/* last resort: the old dashboard file, if it was kept next to this one */
 	if (exists("C:\\evoxdash_unleashx.xbe")) start("C:\\evoxdash_unleashx.xbe");
 
-	debugPrint("\n   Couldn't find TBox (%s)\n   or the backup dashboard (%s).\n"
-	           "   Fix the paths in C:\\tboxboot.cfg over FTP from another boot.\n", tbox, backup);
+	screen_open(tbox);
+	say("Couldn't find TBox or the backup dashboard.", C_WHITE);
+	say(tbox, C_DIM);
+	say(backup, C_DIM);
+	say("Fix the paths in C:\\tboxboot.cfg over FTP.", C_DIM);
 	for (;;) Sleep(1000);
 	return 0;
 }
