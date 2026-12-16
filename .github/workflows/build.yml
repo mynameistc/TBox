@@ -20,11 +20,14 @@ jobs:
         run: |
           export NXDK_DIR="$GITHUB_WORKSPACE/../nxdk" PATH="$PATH:$GITHUB_WORKSPACE/../nxdk/bin"
           make -j$(nproc)
+          make -C boot -j$(nproc)
 
       - name: Package
         run: |
           mkdir -p out/TBox/covers
           cp bin/default.xbe out/TBox/
+          mkdir -p out/TBox/boot
+          cp boot/bin/default.xbe out/TBox/boot/tboxboot.xbe
           cp tbox.cfg README.md out/TBox/
           cp -r licenses out/TBox/
           cd out && zip -r ../TBox.zip TBox

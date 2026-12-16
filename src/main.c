@@ -16,7 +16,7 @@
 #include "ftp.h"
 #include "artdl.h"
 
-#define VERSION "0.14"
+#define VERSION "0.15"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -43,6 +43,7 @@ static const char *const VIEW_NAMES[] = { "Carousel", "Grid", "List" };
 static char paths[MAX_PATHS][260];   /* extra folders from tbox.cfg */
 static int n_paths;
 static int ftp_on = 1;
+static char dash_path[300];   /* dashboard= in tbox.cfg */
 static bool software_render;
 static int auto_art = 1;
 static bool art_checked;
@@ -132,6 +133,7 @@ static void load_state(void) {
 				snprintf(paths[n_paths++], sizeof(paths[0]), "%s", line + 5);
 			else if (!strncmp(line, "ftp=", 4)) ftp_on = atoi(line + 4) != 0;
 			else if (!strncmp(line, "boxart=", 7)) auto_art = atoi(line + 7) != 0;
+			else if (!strncmp(line, "dashboard=", 10) && line[10]) snprintf(dash_path, sizeof(dash_path), "%s", line + 10);
 			else if (!strncmp(line, "renderer=", 9)) software_render = !strncmp(line + 9, "software", 8);
 			else if (!strncmp(line, "ftp_user=", 9) && line[9]) snprintf(ftp_user, sizeof(ftp_user), "%s", line + 9);
 			else if (!strncmp(line, "ftp_pass=", 9) && line[9]) snprintf(ftp_pass, sizeof(ftp_pass), "%s", line + 9);
@@ -762,7 +764,27 @@ static void act_light(int v) {
 	menu_enum(m, "Second color", &led_c2, LED_COLOR_NAMES, 4, led_changed, "Used by Alternate.");
 	menu_text(m, "Kept until the Xbox turns off", "TBox sets it again each time it starts. The eject button has no light of its own.");
 }
-static void act_dashboard(int v) { (void)v; save_state(); gfx_shutdown(); XLaunchXBE(NULL); }
+/* the dashboard to leave to: when TBox is the one the Xbox boots, "the
+   dashboard" would just be TBox again, so it's the backup (UnleashX) */
+static void act_dashboard(int v) {
+	(void)v;
+	char path[300] = "E:\\Dashboards\\UnleashX\\default.xbe";
+	FILE *f = fopen("C:\\tboxboot.cfg", "r");
+	if (f) {
+		char line[400];
+		while (fgets(line, sizeof(line), f)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!strncmp(line, "backup=", 7) && line[7]) snprintf(path, sizeof(path), "%s", line + 7);
+		}
+		fclose(f);
+	}
+	if (dash_path[0]) snprintf(path, sizeof(path), "%s", dash_path);
+	DWORD a = GetFileAttributesA(path);
+	if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) { menu_close_all(); mode = MODE_BROWSE; launch(path); return; }
+	save_state();
+	gfx_shutdown();
+	XLaunchXBE(NULL);
+}
 static void act_restart(int v) { (void)v; save_state(); gfx_shutdown(); HalReturnToFirmware(HalRebootRoutine); }
 static void act_off(int v) { (void)v; save_state(); HalInitiateShutdown(); }
 static void act_rescan(int v);
@@ -781,7 +803,7 @@ static void open_main_menu(void) {
 	menu_action(m, "Power light", act_light, 0, "Change the color of the light around the power button.");
 	menu_action(m, "Credits", act_credits, 0, NULL);
 	menu_header(m, "Power");
-	menu_action(m, "Exit to dashboard", act_dashboard, 0, "Starts the dashboard your Xbox boots.");
+	menu_action(m, "Exit to dashboard", act_dashboard, 0, "Opens your backup dashboard (UnleashX) if it's in E:\\Dashboards\\UnleashX, otherwise the one your Xbox boots.");
 	menu_action(m, "Restart", act_restart, 0, NULL);
 	menu_action(m, "Turn off", act_off, 0, NULL);
 	mode = MODE_MENU;

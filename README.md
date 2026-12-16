@@ -8,6 +8,16 @@ A cover-art game launcher for the original Xbox, in the style of TCube and TStat
 2. FTP the `TBox` folder to your Xbox, for example to `E:\Apps\TBox`.
 3. Start `default.xbe` in that folder from your dashboard.
 
+## Making TBox the dashboard (EvoX M8 BIOS)
+
+EvoX M8 boots `C:\evoxdash.xbe`. TBox comes with a small launcher, `boot\tboxboot.xbe`, that goes there: it starts TBox from its own folder, and starts your backup dashboard instead if you hold **B** while the Xbox powers on (or if TBox can't be found).
+
+1. Move UnleashX out of the way, as the backup: make `E:\Dashboards\UnleashX` and copy into it `C:\evoxdash.xbe` (renamed `default.xbe`) and UnleashX's other files from `C:\` (such as `config.xml` and its skins folder).
+2. Rename `C:\evoxdash.xbe` to `C:\evoxdash_unleashx.xbe` (kept as a last resort).
+3. Copy `boot\tboxboot.xbe` to `C:\evoxdash.xbe`.
+
+The launcher looks for TBox at `E:\Apps\TBox\default.xbe` and the backup at `E:\Dashboards\UnleashX\default.xbe`; other paths go in `C:\tboxboot.cfg` (`tbox=` and `backup=` lines). **Menu → Exit to dashboard** in TBox opens the backup.
+
 ## Video
 
 TBox draws with the Xbox's graphics chip, swapping in each frame at the TV's refresh so there's no tearing. By default it uses 1080i (full 32-bit colour) if your Xbox's video settings allow it, then 720p, then 480. Pick a mode yourself in **Menu → Video**, then choose **Restart TBox to switch**.
