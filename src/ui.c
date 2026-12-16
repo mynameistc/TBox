@@ -233,12 +233,11 @@ void menu_draw(void) {
 	if (target > m->n - ROWS) target = m->n - ROWS;
 	if (target < 0) target = 0;
 	m->scroll += (target - m->scroll) * 0.35f;
-	SDL_Rect clip = { PX, (int)top - 2, PW, ROWS * ROW_H + 4 };
-	SDL_RenderSetClipRect(R, &clip);
 	for (int i = 0; i < m->n; i++) {
 		MenuItem *it = &m->items[i];
 		float y = top + (i - m->scroll) * ROW_H;
-		if (y < top - ROW_H || y > top + ROWS * ROW_H) continue;
+		/* rows only partly inside are skipped (SDL 2.0.9's software clip rects crash) */
+		if (y < top - 4 || y + ROW_H > top + ROWS * ROW_H + 4) continue;
 		if (it->type == MI_HEADER) {
 			text_draw(lx, y + 8, it->label, 15, C_ACCENT, ALIGN_LEFT);
 			float tw = text_width(it->label, 15);
@@ -267,7 +266,6 @@ void menu_draw(void) {
 		}
 		text_draw_fit(lx + 6, y + 6, it->label, 16, s ? C_TEXT : it->type == MI_TEXT ? C_TEXT_DIM : 0xD6E0D9FF, ALIGN_LEFT, label_w);
 	}
-	SDL_RenderSetClipRect(R, NULL);
 	MenuItem *it = &m->items[m->sel];
 	if (it->hint) {
 		gfx_rect(PX + 20, PY + PH - 58, PW - 40, 1, 0x5DC23A40);

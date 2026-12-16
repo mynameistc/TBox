@@ -15,7 +15,7 @@
 #include "ui.h"
 #include "ftp.h"
 
-#define VERSION "0.6"
+#define VERSION "0.7"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -454,15 +454,14 @@ static void draw_list(void) {
 	if (target < 0) target = 0;
 	list_scroll += (target - list_scroll) * 0.3f;
 	draw_panel(x - 10, y0 - 8, w + 20, rows * rh + 16);
-	SDL_Rect clip = { (int)x - 6, (int)y0 - 4, (int)w + 12, (int)(rows * rh) + 8 };
-	SDL_RenderSetClipRect(R, &clip);
+	/* rows only partly inside are skipped (SDL 2.0.9's software clip rects crash) */
 	for (int i = (int)list_scroll - 1; i < n_games && i < list_scroll + rows + 1; i++) {
 		if (i < 0) continue;
 		float y = y0 + (i - list_scroll) * rh;
+		if (y < y0 - 4 || y + rh > y0 + rows * rh + 4) continue;
 		if (i == sel) gfx_round_rect(x - 4, y, w + 8, rh - 2, 7, C_ACCENT, C_ACCENT_DK);
 		text_draw_fit(x + 6, y + 4, games[i].title, 16, i == sel ? C_TEXT : C_TEXT_DIM, ALIGN_LEFT, w - 14);
 	}
-	SDL_RenderSetClipRect(R, NULL);
 	draw_cover(sel, 492 + OX, 205 + OY, 0.95f, 255, 255, true);
 	draw_title_block(398 + OY);
 }
