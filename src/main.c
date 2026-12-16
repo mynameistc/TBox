@@ -19,7 +19,7 @@
 #include "files.h"
 #include "xsys.h"
 
-#define VERSION "0.23"
+#define VERSION "0.24"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"

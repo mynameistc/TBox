@@ -4,6 +4,10 @@ SRCS = $(CURDIR)/src/main.c $(CURDIR)/src/gfx.c $(CURDIR)/src/ui.c $(CURDIR)/src
 NXDK_DIR ?= $(CURDIR)/../nxdk
 NXDK_SDL = y
 NXDK_NET = y
+# lwIP's default is 4 sockets in all, which FTP alone used up (the server, a
+# client, its passive listener and a transfer), so FileZilla's second
+# connection and box art downloads failed with "accept failed (errno 23)"
+CFLAGS += -DMEMP_NUM_NETCONN=24 -DMEMP_NUM_TCP_PCB=24 -DMEMP_NUM_TCP_PCB_LISTEN=12
 SHADER_OBJS = src/shaders/vs.inl src/shaders/ps.inl
 # mbedTLS (Apache 2.0), for downloading box art over HTTPS
 MBEDTLS_SRCS = $(wildcard $(CURDIR)/third_party/mbedtls/library/*.c)
