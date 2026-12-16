@@ -310,12 +310,11 @@ static void list_dir(void) {
 			FindClose(h);
 		}
 		if (n_ents > 1) qsort(ents, n_ents, sizeof(Entry), by_name);
-		char root[4] = { cwd[0], ':', '\\', 0 };
-		ULARGE_INTEGER avail, total, free_b;
-		if (GetDiskFreeSpaceExA(root, &avail, &total, &free_b)) {
+		unsigned long long fb, tb;
+		if (drive_space(cwd[0], &fb, &tb)) {
 			char a[24], t[24];
-			fmt_size(free_b.QuadPart, a, sizeof(a));
-			fmt_size(total.QuadPart, t, sizeof(t));
+			fmt_size(fb, a, sizeof(a));
+			fmt_size(tb, t, sizeof(t));
 			snprintf(free_text, sizeof(free_text), "%s free of %s", a, t);
 		}
 	}

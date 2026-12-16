@@ -1,6 +1,7 @@
 #include "games.h"
 #include <SDL_image.h>
 #include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
 #include <nxdk/mount.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +48,30 @@ const char *drive_device(char letter) {
 	for (int i = 0; i < NDRIVES; i++)
 		if (DRIVES[i].letter == letter && mounted[i]) return devices[i];
 	return NULL;
+}
+
+bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long *total_bytes) {
+	const char *dev = drive_device(letter);
+	if (!dev) return false;
+	char path[64];
+	snprintf(path, sizeof(path), "%s\\", dev);
+	ANSI_STRING name;
+	RtlInitAnsiString(&name, path);
+	OBJECT_ATTRIBUTES oa;
+	InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+	IO_STATUS_BLOCK io;
+	HANDLE h;
+	NTSTATUS st = NtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_WRITE,
+	                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE);
+	if (!NT_SUCCESS(st)) return false;
+	FILE_FS_SIZE_INFORMATION fs;
+	st = NtQueryVolumeInformationFile(h, &io, &fs, sizeof(fs), FileFsSizeInformation);
+	NtClose(h);
+	if (!NT_SUCCESS(st)) return false;
+	unsigned long long unit = (unsigned long long)fs.BytesPerSector * fs.SectorsPerAllocationUnit;
+	*total_bytes = unit * fs.TotalAllocationUnits.QuadPart;
+	*free_bytes = unit * fs.AvailableAllocationUnits.QuadPart;
+	return true;
 }
 
 bool dos_to_device(const char *dos, char *out, int n) {

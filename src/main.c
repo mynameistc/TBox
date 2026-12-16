@@ -19,7 +19,7 @@
 #include "files.h"
 #include "xsys.h"
 
-#define VERSION "0.17"
+#define VERSION "0.18"
 
 #define STATE_FILE "D:\\tbox.txt"
 #define CONFIG_FILE "D:\\tbox.cfg"
@@ -927,11 +927,11 @@ static void act_info(int v) {
 	char letters[16];
 	int n = drives_list(letters);
 	for (int i = -1; i < n; i++) {
-		char root[4] = { i < 0 ? 'C' : letters[i], ':', '\\', 0 };
-		ULARGE_INTEGER avail, total, freeb;
-		if (!GetDiskFreeSpaceExA(root, &avail, &total, &freeb)) continue;
-		char l[8] = { root[0], ':', 0 };
-		snprintf(b, sizeof(b), "%.1f GB free of %.1f GB", freeb.QuadPart / 1073741824.0, total.QuadPart / 1073741824.0);
+		char letter = i < 0 ? 'C' : letters[i];
+		unsigned long long fb, tb;
+		if (!drive_space(letter, &fb, &tb)) continue;
+		char l[8] = { letter, ':', 0 };
+		snprintf(b, sizeof(b), "%.1f GB free of %.1f GB", fb / 1073741824.0, tb / 1073741824.0);
 		menu_info(m, l, b, NULL);
 	}
 	menu_header(m, "TBox");

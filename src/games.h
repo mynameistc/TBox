@@ -14,6 +14,8 @@ void drives_mount(void);
 const char *drive_device(char letter);
 int drives_list(char *letters);           /* mounted drive letters, C: excluded */       /* "\Device\Harddisk0\Partition1" or NULL */
 bool dos_to_device(const char *dos, char *out, int n);
+/* free and total bytes on a drive, asked of the partition itself */
+bool drive_space(char letter, unsigned long long *free_bytes, unsigned long long *total_bytes);
 
 /* games: <drive>:\Games\... ; apps: <drive>:\Apps\... and \Dashboards\... */
 int games_scan(Game **out, const char *extra_paths);
